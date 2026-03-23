@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stream HQ — Overlay</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: transparent; overflow: hidden; }
+    #root { width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+
+  <!-- CHAT BRIDGE CONNECTOR (state sync) -->
+  <script>
+    window.BRIDGE_CONFIG = {
+      wsUrl: (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws',
+      reconnectInterval: 5000,
+      debug: true,
+    };
+
+    window.chatBridge = {
+      ws: null,
+      connected: false,
+      onStateSync: null,
+      onTimerTick: null,
+      onCommand: null,
+      onChatMessage: null,
+      onRecordingStatus: null,
+      onCountdown: null,
+      onStatus: null,
+
+      connect() {
+        const cfg = window.BRIDGE_CONFIG;
+        try {
+          this.ws = new WebSocket(cfg.wsUrl);
+          this.ws.onopen = () => {
+            this.connected = true;
+            if (cfg.debug) console.log('[Bridge] Connected');
+            if (this.onStatus) this.onStatus('connected');
+          };
+          this.ws.onmessage = (event) => {
+            try {
+              const data = JSON.parse(event.data);
+              if (data.type === 'state_sync' && this.onStateSync) {
+                this.onStateSync(data);
+              }
+              if (data.type === 'timer_tick' && this.onTimerTick) {
+                this.onTimerTick(data);
+              }
+              if (data.type === 'command' && this.onCommand) {
+                this.onCommand(data);
+              }
+              if (data.type === 'chat_message' && this.onChatMessage) {
+                this.onChatMessage(data);
+              }
+              if (data.type === 'recording_status' && this.onRecordingStatus) {
+                this.onRecordingStatus(data);
+              }
+              if ((data.type === 'countdown_start' || data.type === 'countdown_tick' || data.type === 'countdown_end') && this.onCountdown) {
+                this.onCountdown(data);
+              }
+              if (data.type === 'relay_status' && this.onStatus) {
+                this.onStatus('relay', data);
+              }
+              if (data.type === 'system' && cfg.debug) {
+                console.log('[Bridge] System:', data.message);
+              }
+            } catch (e) {}
+          };
+          this.ws.onclose = () => {
+            this.connected = false;
+            if (cfg.debug) console.log('[Bridge] Disconnected');
+            if (this.onStatus) this.onStatus('disconnected');
+            setTimeout(() => this.connect(), cfg.reconnectInterval);
+          };
+          this.ws.onerror = () => {};
+        } catch (e) {
+          if (cfg.debug) console.log('[Bridge] Failed');
+          setTimeout(() => this.connect(), cfg.reconnectInterval);
+        }
+      },
+
+      send(data) {
+        if (this.ws && this.connected) {
+          this.ws.send(JSON.stringify(data));
+        }
+      },
+
+      sendAction(action, payload = {}) {
+        this.send({ type: 'state_update', action, payload });
+      },
+
+      getRelayStatus() {
+        this.send({ type: 'get_relay_status' });
+      },
+    };
+    window.chatBridge.connect();
+  </script>
+
+  <!-- STREAM HQ OVERLAY -->
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    // ── URL PARAMS ──
+    const _params = new URLSearchParams(window.location.search);
+    const URL_OBS = _params.get('obs') === '1';
+    const URL_VIEWER = _params.get('viewer') === '1';
+    const URL_W = parseInt(_params.get('w')) || null;
+    const URL_H = parseInt(_params.get('h')) || null;
+
+    // ── SOUND ENGINE ──
+    const playSound = async (type) => {
+      try {
+        await Tone.start();
+        const rev = new Tone.Reverb({ decay: 2, wet: 0.35 }).toDestination();
+        const synth = new Tone.PolySynth(Tone.Synth, { oscillator: { type: "sine" }, envelope: { attack: 0.02, decay: 0.35, sustain: 0.15, release: 1 }, volume: -10 }).connect(rev);
+        const now = Tone.now();
+        const S = { focus:[["C5",0],["E5",.1],["G5",.2],["C6",.35]], exercise:[["G4",0],["C5",.1],["E5",.2],["G5",.3],["C6",.4]], break:[["G5",0],["E5",.15],["C5",.3]], longbreak:[["C5",0],["G4",.2],["E4",.4],["C4",.6]], complete:[["E5",0],["G5",.06],["B5",.12],["E6",.2]] };
+        if (type === "tick") { const c = new Tone.Synth({ oscillator:{type:"triangle"}, envelope:{attack:.001,decay:.05,sustain:0,release:.05}, volume:-22 }).toDestination(); c.triggerAttackRelease("A6","32n"); setTimeout(()=>c.dispose(),500); }
+        else { (S[type]||S.focus).forEach(([n,o])=>synth.triggerAttackRelease(n, type==="complete"?"4n":"8n", now+o)); }
+        setTimeout(()=>{synth.dispose();rev.dispose();},4000);
+      } catch(e){}
+    };
+
+    // ── CONFETTI ──
+    const Confetti = ({ particles }) => (
+      <div style={{ position:"fixed", inset:0, pointerEvents:"none", zIndex:999 }}>
+        {particles.map((p) => (
+          <div key={p.id} style={{ position:"absolute", left:p.x, top:p.y, width:p.size, height:p.size*0.6, background:p.color, borderRadius:2, opacity:0, animation:`confettiFall ${p.duration}s ${p.delay}s ease-out forwards`, transform:`rotate(${p.rotation}deg)` }}/>
+        ))}
+      </div>
+    );
+    const spawnConfetti = (x, y) => {
+      const colors = ["#00f0ff","#f59e0b","#34d399","#f472b6","#a78bfa","#fb923c","#4ade80","#f87171"];
+      return Array.from({length:28}, (_,i) => ({ id: Date.now()+i, x: x+(Math.random()-0.5)*120, y: y-10, size: 4+Math.random()*6, color: colors[Math.floor(Math.random()*colors.length)], rotation: Math.random()*360, duration: 0.8+Math.random()*0.8, delay: Math.random()*0.15 }));
+    };
+
+    // ── CIRCLE PROGRESS ──
+    const CircleProgress = ({ progress, size, strokeWidth, color, children }) => {
+      const r = (size-strokeWidth)/2; const c = 2*Math.PI*r; const o = c*(1-Math.min(1,Math.max(0,progress)));
+      return (
+        <div style={{position:"relative",width:size,height:size}}>
+          <svg width={size} height={size} style={{transform:"rotate(-90deg)"}}>
+            <circle cx={size/2} cy={size/2} r={r} fill="none" stroke={color+"18"} strokeWidth={strokeWidth}/>
+            <circle cx={size/2} cy={size/2} r={r} fill="none" stroke={color} strokeWidth={strokeWidth} strokeDasharray={c} strokeDashoffset={o} strokeLinecap="round" style={{transition:"stroke-dashoffset 0.5s ease, stroke 0.5s ease"}}/>
+          </svg>
+          <div style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>{children}</div>
+        </div>
+      );
+    };
+
+    // ── CONFIG ──
+    const PHASES = {
+      focus:     { label:"FOCUS",      icon:"\u25C9", color:"#00f0ff", sound:"focus" },
+      exercise:  { label:"STRETCH",    icon:"\u2756", color:"#f59e0b", sound:"exercise" },
+      shortBreak:{ label:"BREAK",      icon:"\u25CC", color:"#34d399", sound:"break" },
+      longBreak: { label:"LONG BREAK", icon:"\u25CE", color:"#f472b6", sound:"longbreak" },
+    };
+    const PRESETS = {
+      classic: { label:"Classic", focus:25, exercise:3, short:5, long:15, rounds:4 },
+      deep:    { label:"Deep Work", focus:50, exercise:5, short:10, long:20, rounds:4 },
+      sprint:  { label:"Sprint", focus:15, exercise:2, short:3, long:10, rounds:6 },
+      stream:  { label:"Stream", focus:45, exercise:5, short:8, long:20, rounds:4 },
+    };
+    const STRETCHES = [
+      "Neck rolls \u2014 slow circles both directions","Shoulder shrugs \u2014 up, hold 3s, release",
+      "Wrist circles \u2014 10 each direction","Stand up \u2014 touch your toes, hold 10s",
+      "Chest opener \u2014 clasp hands behind back, lift","Seated twist \u2014 rotate torso left then right",
+      "Eye break \u2014 focus on something 20ft away for 20s","Arm across body stretch \u2014 both sides",
+      "Stand & shake it out \u2014 full body 15s","Hip flexor stretch \u2014 lunge position, hold 10s each",
+      "Calf raises \u2014 15 reps","Doorframe chest stretch \u2014 hold 15s each side",
+    ];
+
+    // ── BRIDGE STATUS INDICATOR ──
+    function BridgeIndicator({ status }) {
+      const colors = { connected: '#4ade80', disconnected: '#64748b' };
+      return (
+        <div style={{ display:'flex',alignItems:'center',gap:4,padding:'2px 6px',borderRadius:4, background:status==='connected'?'#4ade8012':'#64748b12', border:`1px solid ${(colors[status]||'#64748b')}25` }}>
+          <div style={{ width:5,height:5,borderRadius:'50%',background:colors[status]||'#64748b', boxShadow:status==='connected'?'0 0 6px #4ade8055':'none' }}/>
+          <span style={{fontSize:7,color:colors[status]||'#64748b',letterSpacing:'.08em'}}>{status==='connected'?'BRIDGE':'OFFLINE'}</span>
+        </div>
+      );
+    }
+
+    // ── PLATFORM BADGE ──
+    function PlatformBadge({ platform }) {
+      const colors = { twitch:'#9146FF', youtube:'#FF0000', kick:'#53FC18', facebook:'#1877F2', instagram:'#E4405F', local:'#64748b', api:'#64748b' };
+      const c = colors[platform] || '#64748b';
+      return (
+        <span style={{fontSize:7,padding:'1px 4px',borderRadius:3,background:c+'20',color:c,letterSpacing:'.05em',textTransform:'uppercase'}}>{platform}</span>
+      );
+    }
+
+    // ═══════════════════════════════════════════
+    // MAIN OVERLAY
+    // ═══════════════════════════════════════════
+    function StreamHQ() {
+      // ── Layout ──
+      const [overlayW, setOverlayW] = useState(URL_W || 960);
+      const [overlayH, setOverlayH] = useState(URL_H || 600);
+      const [obsMode, setObsMode] = useState(URL_OBS);
+      const [panelOpacity, setPanelOpacity] = useState(85); // 0-100
+      const isDisplay = URL_OBS || URL_VIEWER;
+      const [streamerMode, setStreamerMode] = useState(!isDisplay);
+      const [showPanel, setShowPanel] = useState("none");
+      const [bridgeStatus, setBridgeStatus] = useState('disconnected');
+      const [windowSize, setWindowSize] = useState({ w: window.innerWidth, h: window.innerHeight });
+
+      useEffect(() => {
+        const onResize = () => setWindowSize({ w: window.innerWidth, h: window.innerHeight });
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+      }, []);
+
+      const effW = obsMode ? windowSize.w : overlayW;
+      const effH = obsMode ? windowSize.h : overlayH;
+      const isVertical = effH > effW * 1.2;
+      const timerCircleSize = isVertical ? 150 : 200;
+
+      // ── State from bridge ──
+      const [tasks, setTasks] = useState([]);
+      const [timerState, setTimerState] = useState({
+        status: 'idle', phase: 'focus', secondsLeft: PRESETS.stream.focus*60,
+        totalSeconds: PRESETS.stream.focus*60, round: 1, preset: 'stream', totalFocus: 0,
+      });
+      const [track, setTrack] = useState({ title:"Waiting for music...", artist:"", album:"", art:"" });
+      const [isPlaying, setIsPlaying] = useState(false);
+      const [soundOn, setSoundOn] = useState(true);
+      const [tickOn, setTickOn] = useState(false);
+
+      // ── Local UI state ──
+      const [editingTrack, setEditingTrack] = useState(false);
+      const [trackDraft, setTrackDraft] = useState({title:"",artist:"",album:""});
+      const [lastfmUser, setLastfmUser] = useState("");
+      const [lastfmConnected, setLastfmConnected] = useState(false);
+      const lastfmRef = useRef(null);
+      const [newTask, setNewTask] = useState("");
+      const [newUser, setNewUser] = useState("");
+      const [cmdInput, setCmdInput] = useState("");
+      const [cmdLog, setCmdLog] = useState([]);
+      const cmdLogRef = useRef(null);
+      const [confettiParticles, setConfettiParticles] = useState([]);
+      const [currentStretch, setCurrentStretch] = useState(STRETCHES[0]);
+
+      // ── Widget Visibility ──
+      const [showTimer, setShowTimer] = useState(true);
+      const [showTasks, setShowTasks] = useState(true);
+      const [showNowPlaying, setShowNowPlaying] = useState(true);
+      const [showCmdBar, setShowCmdBar] = useState(true);
+      const [showChat, setShowChat] = useState(false);
+
+      // ── Chat Feed ──
+      const [chatMessages, setChatMessages] = useState([]);
+      const chatRef = useRef(null);
+
+      // ── Recording ──
+      const [isRecording, setIsRecording] = useState(false);
+      const [recordingStart, setRecordingStart] = useState(null);
+
+      // ── Countdown ──
+      const [countdown, setCountdown] = useState(null); // { title, remaining, startTime } or null
+
+      const preset = timerState.preset;
+      const phase = timerState.phase;
+      const cfg = PRESETS[preset] || PRESETS.stream;
+      const phaseInfo = PHASES[phase] || PHASES.focus;
+      const phaseColor = timerState.status === "paused" ? "#a78bfa" : phaseInfo.color;
+      const secondsLeft = timerState.secondsLeft;
+      const totalSeconds = timerState.totalSeconds;
+      const mins = Math.floor(secondsLeft / 60);
+      const secs = secondsLeft % 60;
+      const progress = totalSeconds > 0 ? 1 - secondsLeft / totalSeconds : 0;
+      const isCtrl = streamerMode && !isDisplay;
+
+      // ── BRIDGE CALLBACKS ──
+      useEffect(() => {
+        window.chatBridge.onStatus = (status) => setBridgeStatus(status);
+
+        window.chatBridge.onStateSync = (data) => {
+          if (!data.state) return;
+          const s = data.state;
+          setTasks(s.tasks || []);
+          setTimerState(s.timer || timerState);
+          setTrack(s.track || track);
+          setIsPlaying(s.isPlaying || false);
+          setSoundOn(s.soundOn !== undefined ? s.soundOn : true);
+          setTickOn(s.tickOn || false);
+          if (s.panelOpacity !== undefined) setPanelOpacity(s.panelOpacity);
+
+          // Play sound cue if instructed
+          if (data.playSound && soundOn) {
+            playSound(data.playSound);
+          }
+          // Update stretch on exercise phase
+          if (s.timer?.phase === 'exercise') {
+            setCurrentStretch(STRETCHES[Math.floor(Math.random() * STRETCHES.length)]);
+          }
+        };
+
+        window.chatBridge.onTimerTick = (data) => {
+          setTimerState(prev => ({
+            ...prev,
+            secondsLeft: data.secondsLeft,
+            phase: data.phase,
+            status: data.status,
+          }));
+          // Tick sound in last 5 seconds
+          if (tickOn && soundOn && data.secondsLeft <= 5 && data.secondsLeft > 0) {
+            playSound("tick");
+          }
+        };
+
+        window.chatBridge.onCommand = (data) => {
+          addLog(`[${data.platform}] ${data.username}: ${data.raw}`, 'info');
+        };
+
+        window.chatBridge.onRecordingStatus = (data) => {
+          setIsRecording(data.recording);
+          setRecordingStart(data.startedAt);
+        };
+
+        window.chatBridge.onChatMessage = (data) => {
+          setChatMessages(prev => {
+            const next = [...prev, { id: Date.now() + Math.random(), platform: data.platform, username: data.username, message: data.message, timestamp: data.timestamp || Date.now() }];
+            return next.slice(-50); // Keep last 50
+          });
+        };
+
+        window.chatBridge.onCountdown = (data) => {
+          if (data.type === 'countdown_start') {
+            setCountdown({ title: data.title, remaining: data.startTime - Date.now(), startTime: data.startTime });
+          } else if (data.type === 'countdown_tick') {
+            setCountdown(prev => prev ? { ...prev, remaining: data.remaining } : null);
+          } else if (data.type === 'countdown_end') {
+            setCountdown(null);
+          }
+        };
+
+        setBridgeStatus(window.chatBridge.connected ? 'connected' : 'disconnected');
+      }, [soundOn, tickOn]);
+
+      // ── LAST.FM ──
+      useEffect(() => {
+        if (!lastfmUser) return;
+        let active = true;
+        const poll = async () => {
+          try {
+            const url = `https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=${encodeURIComponent(lastfmUser)}&api_key=a&format=json&limit=1`;
+            const res = await fetch(url); if (!res.ok) throw 0;
+            const data = await res.json(); const t = data?.recenttracks?.track?.[0];
+            if (t && active) {
+              const newTrack = { title: t.name||"Unknown", artist: t.artist?.["#text"]||"", album: t.album?.["#text"]||"", art: t.image?.[2]?.["#text"]||"" };
+              const nowPlaying = t["@attr"]?.nowplaying === "true";
+              // Push to bridge so all instances get it
+              window.chatBridge.sendAction('set_track', newTrack);
+              window.chatBridge.sendAction('set_playing', { isPlaying: nowPlaying });
+              if (!lastfmConnected) setLastfmConnected(true);
+            }
+          } catch (e) {}
+        };
+        poll(); lastfmRef.current = setInterval(poll, 10000);
+        return () => { active = false; clearInterval(lastfmRef.current); };
+      }, [lastfmUser, lastfmConnected]);
+
+      // ── CONTROLLER ACTIONS (send to bridge) ──
+      const handleStartTimer = () => window.chatBridge.sendAction('timer_start');
+      const handlePauseTimer = () => window.chatBridge.sendAction('timer_pause');
+      const handleResetTimer = () => window.chatBridge.sendAction('timer_reset');
+      const handleSkipPhase = () => window.chatBridge.sendAction('timer_skip');
+      const handleChangePreset = (p) => window.chatBridge.sendAction('timer_preset', { preset: p });
+      const handleSetSound = (v) => window.chatBridge.sendAction('set_sound', { soundOn: v });
+      const handleSetTick = (v) => window.chatBridge.sendAction('set_tick', { tickOn: v });
+
+      const handleCompleteTask = (id, el) => {
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          setConfettiParticles(spawnConfetti(rect.left + rect.width / 2, rect.top));
+          setTimeout(() => setConfettiParticles([]), 2000);
+        }
+        window.chatBridge.sendAction('complete_task', { id });
+      };
+
+      const handleAddTasks = (text, user) => {
+        const items = text.split(",").map(s => s.trim()).filter(Boolean);
+        if (!items.length) return;
+        window.chatBridge.sendAction('add_tasks', { items, user: user || 'Ketly', platform: 'local' });
+      };
+
+      const handleRemoveTasks = (ids) => window.chatBridge.sendAction('remove_tasks', { ids });
+      const handleClearDone = () => window.chatBridge.sendAction('clear_done');
+
+      // ── COMMAND LOG ──
+      const addLog = (msg, type = "info") => {
+        setCmdLog(prev => [...prev.slice(-40), { msg, type, ts: Date.now() }]);
+        setTimeout(() => { if (cmdLogRef.current) cmdLogRef.current.scrollTop = cmdLogRef.current.scrollHeight; }, 50);
+      };
+
+      const processCommand = useCallback((raw) => {
+        const input = raw.trim(); if (!input) return;
+        const parts = input.split(" "); const cmd = parts[0].toLowerCase(); const args = parts.slice(1).join(" ");
+
+        if (cmd === "!addtask" || cmd === "!task" || cmd === "!add") {
+          if (!args) { addLog("Usage: !addtask task1, task2", "error"); return; }
+          handleAddTasks(args, 'Ketly');
+          addLog(`\u2705 Tasks sent to bridge`, "success");
+        } else if (cmd === "!done" || cmd === "!complete") {
+          const ids = args.split(",").map(s => parseInt(s.trim())).filter(Boolean);
+          if (!ids.length) { addLog("Usage: !done 1,2,3", "error"); return; }
+          window.chatBridge.sendAction('done_tasks', { ids });
+          addLog(`\uD83C\uDF89 Task${ids.length > 1 ? "s" : ""} ${ids.map(i => "#" + i).join(", ")} completed!`, "success");
+        } else if (cmd === "!undone" || cmd === "!undo") {
+          const id = parseInt(args); if (!id) { addLog("Usage: !undone <#>", "error"); return; }
+          window.chatBridge.sendAction('undone_task', { id });
+          addLog(`\u21A9 Task #${id} reopened`, "info");
+        } else if (cmd === "!remove" || cmd === "!rm") {
+          const ids = args.split(",").map(s => parseInt(s.trim())).filter(Boolean);
+          if (!ids.length) { addLog("Usage: !remove 1,2", "error"); return; }
+          handleRemoveTasks(ids);
+          addLog(`\uD83D\uDDD1 Removed ${ids.map(i => "#" + i).join(", ")}`, "info");
+        } else if (cmd === "!clear") {
+          handleClearDone();
+          addLog("\uD83E\uDDF9 Cleared completed", "info");
+        } else if (cmd === "!tasks" || cmd === "!list") {
+          const p = tasks.filter(t => !t.done);
+          addLog(p.length ? `\uD83D\uDCCB ${p.length}: ${p.map(t => `#${t.id} ${t.text}`).join(" | ")}` : `\uD83D\uDCCB All done!`, "info");
+        } else if (cmd === "!np" || cmd === "!song") {
+          addLog(`\uD83C\uDFB5 ${track.title}${track.artist ? " \u2014 " + track.artist : ""}`, "info");
+        } else if (cmd === "!stretch") {
+          addLog(`\uD83E\uDDD8 ${STRETCHES[Math.floor(Math.random() * STRETCHES.length)]}`, "info");
+        } else if (cmd === "!help") {
+          addLog("!addtask | !done | !undone | !remove | !clear | !tasks | !np | !stretch", "info");
+        } else {
+          addLog(`Unknown: ${cmd}`, "error");
+        }
+      }, [tasks, track]);
+
+      // ── SCALE (browser mode only) ──
+      const containerRef = useRef(null);
+      const [scale, setScale] = useState(1);
+      useEffect(() => {
+        if (obsMode) { setScale(1); return; }
+        const update = () => { if (!containerRef.current) return; const p = containerRef.current.parentElement; if (!p) return; setScale(Math.min(p.clientWidth / overlayW, p.clientHeight / overlayH, 1)); };
+        update(); window.addEventListener("resize", update); return () => window.removeEventListener("resize", update);
+      }, [overlayW, overlayH, obsMode]);
+
+      // ═══════════════════════════════════════
+      // OBS STYLING: semi-transparent dark panels
+      // ═══════════════════════════════════════
+      // OBS panels: opacity driven by panelOpacity slider (0-100)
+      const po = panelOpacity / 100; // 0.0 – 1.0
+      const obsBg = (relAlpha) => obsMode ? `rgba(30,35,55,${(po * relAlpha).toFixed(2)})` : undefined;
+      const obsBorder = obsMode ? `1px solid rgba(100,120,180,${(0.1 + po * 0.15).toFixed(2)})` : undefined;
+      // OBS-aware dim text: scale brightness with opacity so text stays readable
+      const tB = Math.round(80 + po * 48); // 80–128 range for R channel
+      const dimText = obsMode ? `rgb(${tB},${tB+16},${tB+40})` : '#64748b';
+      const faintText = obsMode ? `rgb(${tB-16},${tB},${tB+32})` : '#475569';
+      const ghostText = obsMode ? `rgb(${tB-26},${tB-10},${tB+16})` : '#3a3a4a';
+      const mutedText = obsMode ? `rgb(${tB-30},${tB-16},${tB+8})` : '#2a2a3a';
+
+      // ── Now Playing Section ──
+      const nowPlayingSection = (
+        <div style={{padding:"12px 14px",borderBottom:obsMode?"none":"1px solid rgba(30,41,59,0.12)",background:obsBg(0.85)||"#0a0a1066",flexShrink:0}}>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
+            <span style={{fontSize:8,color:dimText,letterSpacing:".12em"}}>NOW PLAYING</span>
+            {isCtrl&&<button onClick={()=>{setEditingTrack(!editingTrack);setTrackDraft({...track});}} style={{padding:"2px 6px",borderRadius:4,border:"1px solid #1e293b",background:"transparent",color:"#475569",fontFamily:"inherit",fontSize:7,cursor:"pointer"}}>{editingTrack?"CANCEL":"EDIT"}</button>}
+          </div>
+          {editingTrack&&isCtrl?(
+            <div style={{display:"flex",flexDirection:"column",gap:5}}>
+              {["title","artist","album"].map(f=>(
+                <input key={f} value={trackDraft[f]} placeholder={f.charAt(0).toUpperCase()+f.slice(1)} onChange={e=>setTrackDraft(d=>({...d,[f]:e.target.value}))} style={{padding:"5px 8px",background:"#0a0a0f",border:"1px solid #1e293b",borderRadius:5,color:"#e2e8f0",fontFamily:"inherit",fontSize:10}}/>
+              ))}
+              <button onClick={()=>{window.chatBridge.sendAction('set_track',{...trackDraft,art:""});window.chatBridge.sendAction('set_playing',{isPlaying:true});setEditingTrack(false);}} style={{padding:"5px",borderRadius:5,border:`1px solid ${phaseColor}50`,background:phaseColor+"15",color:phaseColor,fontFamily:"inherit",fontSize:9,cursor:"pointer",fontWeight:600}}>UPDATE</button>
+            </div>
+          ):(
+            <div style={{display:"flex",alignItems:"center",gap:10}}>
+              {track.art?(
+                <img src={track.art} alt="" style={{width:42,height:42,borderRadius:6,objectFit:"cover",border:"1px solid #1e293b"}}/>
+              ):(
+                <div style={{width:42,height:42,borderRadius:"50%",flexShrink:0,background:"conic-gradient(from 0deg,#1a1a2e,#0f0f1a,#1a1a2e,#0f0f1a,#1a1a2e)",border:"2px solid #1e293b",display:"flex",alignItems:"center",justifyContent:"center",animation:isPlaying?"vinyl 3s linear infinite":"none"}}>
+                  <div style={{width:12,height:12,borderRadius:"50%",background:phaseColor,opacity:.6}}/>
+                </div>
+              )}
+              <div style={{minWidth:0,flex:1,overflow:"hidden"}}>
+                <div style={{fontSize:12,fontWeight:700,color:"#f1f5f9",whiteSpace:"nowrap",overflow:"hidden"}}>
+                  <div style={{display:"inline-block",animation:track.title.length>20?"marquee 8s linear infinite":"none",paddingRight:track.title.length>20?40:0}}>
+                    {track.title}{track.title.length>20?`\u00a0\u00a0\u00a0\u00a0${track.title}`:""}
+                  </div>
+                </div>
+                <div style={{fontSize:10,color:"#94a3b8",marginTop:1}}>{track.artist}</div>
+                {track.album&&<div style={{fontSize:8,color:faintText,marginTop:1}}>{track.album}</div>}
+              </div>
+              {lastfmConnected&&<div style={{width:6,height:6,borderRadius:"50%",background:"#4ade80",flexShrink:0,boxShadow:"0 0 6px #4ade8055"}}/>}
+            </div>
+          )}
+        </div>
+      );
+
+      // ── Tasks Section ──
+      const tasksSection = (
+        <div style={{flex:1,display:"flex",flexDirection:"column",minHeight:0}}>
+          <div style={{padding:"10px 14px 6px",display:"flex",alignItems:"center",justifyContent:"space-between",flexShrink:0}}>
+            <span style={{fontSize:8,color:dimText,letterSpacing:".12em"}}>TASKS \u2014 {tasks.filter(t=>!t.done).length} pending</span>
+            {isCtrl&&<button onClick={handleClearDone} style={{padding:"2px 6px",borderRadius:4,border:"1px solid #1e293b",background:"transparent",color:"#475569",fontFamily:"inherit",fontSize:7,cursor:"pointer"}}>CLEAR \u2713</button>}
+          </div>
+          <div style={{flex:1,overflowY:"auto",padding:"0 14px 6px"}}>
+            {tasks.map(t=>(
+              <div key={t.id} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 0",borderBottom:"1px solid rgba(30,41,59,0.06)",opacity:t.done?.4:1,transition:"all .3s","--glow":phaseColor+"18",animation:t.doneAt&&Date.now()-t.doneAt<2000?"celebPulse .4s ease, taskComplete .8s ease":"none"}}>
+                {isCtrl?(
+                  <button onClick={(e)=>handleCompleteTask(t.id,e.currentTarget)} style={{width:16,height:16,borderRadius:4,flexShrink:0,cursor:"pointer",border:t.done?`1px solid ${phaseColor}`:"1px solid #334155",background:t.done?phaseColor+"25":"transparent",color:t.done?phaseColor:"transparent",fontSize:9,display:"flex",alignItems:"center",justifyContent:"center"}}>{"\u2713"}</button>
+                ):(
+                  <div style={{width:16,height:16,borderRadius:4,flexShrink:0,border:t.done?`1px solid ${phaseColor}`:"1px solid #334155",background:t.done?phaseColor+"25":"transparent",display:"flex",alignItems:"center",justifyContent:"center",fontSize:9,color:t.done?phaseColor:"transparent"}}>{"\u2713"}</div>
+                )}
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontSize:10,color:t.done?"#64748b":"#e2e8f0",textDecoration:t.done?"line-through":"none",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
+                    <span style={{color:ghostText,marginRight:3}}>#{t.id}</span>{t.text}
+                  </div>
+                  <div style={{fontSize:8,color:mutedText,marginTop:1,display:'flex',alignItems:'center',gap:4}}>
+                    @{t.user} {t.platform && t.platform !== 'local' && <PlatformBadge platform={t.platform} />}
+                  </div>
+                </div>
+                {isCtrl&&<button onClick={()=>handleRemoveTasks([t.id])} style={{background:"none",border:"none",color:mutedText,fontSize:11,cursor:"pointer",padding:2,flexShrink:0}}>{"\u00D7"}</button>}
+              </div>
+            ))}
+          </div>
+          {isCtrl&&(
+            <div style={{padding:"6px 14px",borderTop:"1px solid rgba(30,41,59,0.08)",flexShrink:0}}>
+              <div style={{display:"flex",gap:4}}>
+                <input value={newTask} onChange={e=>setNewTask(e.target.value)} placeholder="Add task..."
+                  onKeyDown={e=>{ if(e.key==="Enter"&&newTask.trim()){ handleAddTasks(newTask, newUser||"Ketly"); setNewTask(""); } }}
+                  style={{flex:1,padding:"5px 8px",background:"#0a0a0f",border:"1px solid #1e293b",borderRadius:5,color:"#e2e8f0",fontFamily:"inherit",fontSize:9}}/>
+                <input value={newUser} onChange={e=>setNewUser(e.target.value)} placeholder="@who" style={{width:54,padding:"5px 6px",background:"#0a0a0f",border:"1px solid #1e293b",borderRadius:5,color:"#94a3b8",fontFamily:"inherit",fontSize:9}}/>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+
+      // ── Chat Feed Section ──
+      const PLATFORM_COLORS = { twitch:"#9146ff", youtube:"#ff4444", kick:"#53fc18", facebook:"#1877f2", instagram:"#e4405f", system:"#64748b" };
+      const PLATFORM_ICONS = { twitch:"\uD83D\uDFE3", youtube:"\uD83D\uDD34", kick:"\uD83D\uDFE2", facebook:"\uD83D\uDD35", instagram:"\uD83D\uDFE0" };
+      const visibleChat = chatMessages.slice(-8);
+      useEffect(() => { if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight; }, [chatMessages]);
+      const chatSection = (
+        <div style={{flex:showTasks?undefined:1,maxHeight:showTasks?160:undefined,display:"flex",flexDirection:"column",minHeight:0,borderBottom:obsMode?"none":"1px solid rgba(30,41,59,0.12)"}}>
+          <div style={{padding:"8px 14px 4px",flexShrink:0}}>
+            <span style={{fontSize:8,color:dimText,letterSpacing:".12em"}}>CHAT {chatMessages.length > 0 ? `\u2014 ${chatMessages.length}` : ""}</span>
+          </div>
+          <div ref={chatRef} style={{flex:1,overflowY:"auto",padding:"0 14px 6px"}}>
+            {visibleChat.length === 0 ? (
+              <div style={{fontSize:9,color:"#252530",padding:"6px 0"}}>Waiting for chat messages...</div>
+            ) : visibleChat.map(m => (
+              <div key={m.id} style={{display:"flex",gap:6,padding:"3px 0",animation:"slideUp .2s ease",fontSize:10}}>
+                <span style={{flexShrink:0}}>{PLATFORM_ICONS[m.platform]||"\uD83D\uDCAC"}</span>
+                <span style={{fontWeight:700,color:PLATFORM_COLORS[m.platform]||"#94a3b8",flexShrink:0,maxWidth:80,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{m.username}</span>
+                <span style={{color:"#cbd5e1",wordBreak:"break-word"}}>{m.message}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+
+      // ── Timer Section ──
+      const getMinutes = (p) => { const c=PRESETS[preset]; return p==="focus"?c.focus:p==="exercise"?c.exercise:p==="shortBreak"?c.short:c.long; };
+      const timerSection = (
+        <div style={{
+          flex:isVertical?"none":1,
+          display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",
+          padding:isVertical?12:16, position:"relative",
+          background: obsBg(1) || 'transparent',
+          borderRadius: obsMode ? 10 : 0,
+          border: obsBorder || 'none',
+          boxShadow: obsMode ? `0 0 30px rgba(0,0,0,${(po*0.5).toFixed(2)}), inset 0 1px 0 rgba(100,120,180,${(po*0.1).toFixed(2)})` : 'none',
+          margin: obsMode && !isVertical ? '8px 0 8px 8px' : 0,
+        }}>
+          {!obsMode&&!isVertical&&<div style={{position:"absolute",width:350,height:350,borderRadius:"50%",background:`radial-gradient(circle,${phaseColor}06 0%,transparent 70%)`,top:"50%",left:"50%",transform:"translate(-50%,-50%)",pointerEvents:"none"}}/>}
+
+          {phase==="exercise"&&timerState.status==="running"&&(
+            <div style={{position:isVertical?"relative":"absolute",top:isVertical?0:12,left:isVertical?0:16,right:isVertical?0:16,padding:"8px 12px",borderRadius:7,background:"#f59e0b10",border:"1px solid #f59e0b20",animation:"slideUp .4s ease",marginBottom:isVertical?8:0,width:isVertical?"100%":"auto"}}>
+              <div style={{fontSize:8,color:"#f59e0b",letterSpacing:".1em",marginBottom:3}}>STRETCH</div>
+              <div style={{fontSize:11,color:"#fef3c7",lineHeight:1.4}}>{currentStretch}</div>
+            </div>
+          )}
+
+          <CircleProgress progress={progress} size={timerCircleSize} strokeWidth={4} color={phaseColor}>
+            <div style={{fontSize:isVertical?8:9,fontWeight:700,letterSpacing:".18em",color:phaseColor,animation:timerState.status==="paused"?"breathe 2s ease infinite":"none",marginBottom:1}}>
+              {phaseInfo.icon} {timerState.status==="paused"?"PAUSED":phaseInfo.label}
+            </div>
+            <div style={{fontSize:isVertical?36:46,fontWeight:200,color:"#f1f5f9",fontVariantNumeric:"tabular-nums",lineHeight:1,letterSpacing:"-.02em",textShadow:`0 0 20px ${phaseColor}22`}}>
+              {String(mins).padStart(2,"0")}
+              <span style={{animation:timerState.status==="running"?"breathe 1s ease infinite":"none",opacity:timerState.status!=="running"?.35:undefined}}>:</span>
+              {String(secs).padStart(2,"0")}
+            </div>
+            <div style={{display:"flex",gap:5,marginTop:6}}>
+              {Array.from({length:cfg.rounds}).map((_,i)=>(
+                <div key={i} style={{width:6,height:6,borderRadius:"50%",background:i<timerState.round?phaseColor:phaseColor+"20",boxShadow:i<timerState.round?`0 0 5px ${phaseColor}55`:"none",transition:"all .3s"}}/>
+              ))}
+            </div>
+            <div style={{fontSize:8,color:phaseColor+"55",letterSpacing:".1em",marginTop:4}}>ROUND {timerState.round}/{cfg.rounds}</div>
+          </CircleProgress>
+
+          {isCtrl && (
+            <div style={{display:"flex",gap:6,marginTop:isVertical?10:16,zIndex:1}}>
+              {timerState.status==="idle"?(
+                <button onClick={handleStartTimer} style={{padding:"7px 24px",borderRadius:7,border:`1px solid ${phaseColor}50`,background:phaseColor+"15",color:phaseColor,fontFamily:"inherit",fontSize:11,fontWeight:700,letterSpacing:".1em",cursor:"pointer"}}>{"\u25B6"} START</button>
+              ):(
+                <>
+                  <button onClick={timerState.status==="paused"?handleStartTimer:handlePauseTimer} style={{padding:"7px 16px",borderRadius:7,border:`1px solid ${phaseColor}50`,background:phaseColor+"15",color:phaseColor,fontFamily:"inherit",fontSize:10,fontWeight:700,letterSpacing:".08em",cursor:"pointer"}}>{timerState.status==="paused"?"\u25B6 RESUME":"\u275A\u275A PAUSE"}</button>
+                  <button onClick={handleSkipPhase} style={{padding:"7px 12px",borderRadius:7,border:"1px solid #334155",background:"transparent",color:"#94a3b8",fontFamily:"inherit",fontSize:10,fontWeight:600,cursor:"pointer"}}>{"\u23ED"}</button>
+                  <button onClick={handleResetTimer} style={{padding:"7px 12px",borderRadius:7,border:"1px solid #1e293b",background:"transparent",color:"#64748b",fontFamily:"inherit",fontSize:10,cursor:"pointer"}}>{"\u21BA"}</button>
+                </>
+              )}
+            </div>
+          )}
+
+          <div style={{display:"flex",gap:isVertical?14:20,marginTop:isVertical?8:14,padding:"6px 14px",background:phaseColor+"08",borderRadius:7,border:`1px solid ${phaseColor}10`}}>
+            {[
+              {l:"FOCUSED",v:`${timerState.totalFocus+(phase==="focus"&&timerState.status!=="idle"?getMinutes("focus")-mins-(secs>0?1:0):0)}m`},
+              {l:"SESSIONS",v:timerState.round},
+              {l:"CYCLE",v:`${cfg.focus}/${cfg.exercise}/${cfg.short}`},
+            ].map(s=>(
+              <div key={s.l} style={{textAlign:"center"}}>
+                <div style={{fontSize:7,color:phaseColor+"55",letterSpacing:".12em"}}>{s.l}</div>
+                <div style={{fontSize:12,fontWeight:700,color:"#f1f5f9",fontVariantNumeric:"tabular-nums"}}>{s.v}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+
+      return (
+        <div ref={containerRef} style={{
+          minHeight:"100vh", background: obsMode ? "transparent" : "#07070c",
+          display:"flex", alignItems:"center", justifyContent:"center",
+          fontFamily:"'JetBrains Mono','SF Mono','Fira Code',monospace",
+        }}>
+          <style>{`
+            @keyframes breathe{0%,100%{opacity:.45}50%{opacity:1}}
+            @keyframes slideUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+            @keyframes confettiFall{0%{opacity:1;transform:translateY(0) rotate(0deg) scale(1)}100%{opacity:0;transform:translateY(120px) rotate(720deg) scale(0.3)}}
+            @keyframes taskComplete{0%{background:transparent}30%{background:var(--glow)}100%{background:transparent}}
+            @keyframes marquee{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
+            @keyframes vinyl{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+            @keyframes celebPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.05)}}
+            *{box-sizing:border-box}
+            ::-webkit-scrollbar{width:3px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:#1e293b;border-radius:4px}
+            input:focus,button:focus{outline:none}
+          `}</style>
+
+          <Confetti particles={confettiParticles}/>
+
+          {/* PRE-STREAM COUNTDOWN */}
+          {countdown && countdown.remaining > 0 && (
+            <div style={{
+              position:'fixed', inset:0, zIndex:9999,
+              background:'rgba(7,7,12,0.95)',
+              display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center',
+              pointerEvents:'none',
+            }}>
+              <div style={{fontSize:9,letterSpacing:'0.15em',color:'#475569',marginBottom:24}}>STARTING SOON</div>
+              <div style={{
+                fontSize:72, fontWeight:200, color:'#00f0ff',
+                fontVariantNumeric:'tabular-nums', letterSpacing:'0.05em',
+                textShadow:'0 0 40px #00f0ff33',
+              }}>
+                {(() => {
+                  const s = Math.max(0, Math.floor(countdown.remaining / 1000));
+                  const m = Math.floor(s / 60);
+                  const sec = s % 60;
+                  return `${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
+                })()}
+              </div>
+              <div style={{
+                fontSize:14, fontWeight:600, color:'#e2e8f0',
+                marginTop:20, letterSpacing:'0.04em',
+              }}>{countdown.title}</div>
+              <div style={{
+                width:200, height:3, background:'#1e293b', borderRadius:2, marginTop:32,
+                overflow:'hidden',
+              }}>
+                <div style={{
+                  height:'100%', background:'#00f0ff', borderRadius:2,
+                  width: `${Math.max(0, 100 - (countdown.remaining / (15 * 60000) * 100))}%`,
+                  transition:'width 1s linear',
+                }}/>
+              </div>
+            </div>
+          )}
+
+          <div style={{
+            width: obsMode ? '100%' : overlayW,
+            height: obsMode ? '100vh' : overlayH,
+            transform: obsMode ? 'none' : `scale(${scale})`,
+            transformOrigin:"center center",
+            display:"flex", flexDirection:"column",
+            background: obsMode ? "transparent" : "#0a0a10",
+            borderRadius: obsMode ? 0 : 12,
+            border: obsMode ? "none" : "1px solid #1e293b30",
+            overflow:"hidden", color:"#e2e8f0",
+            boxShadow: obsMode ? "none" : "0 0 60px #00000088",
+          }}>
+            {/* HEADER */}
+            <div style={{
+              display:"flex",alignItems:"center",justifyContent:"space-between",
+              padding:"8px 12px",borderBottom: obsMode ? "1px solid rgba(100,120,180,0.15)" : "1px solid #1e293b20",
+              background: obsBg(0.9) || "#0c0c14", flexShrink:0,
+              flexWrap:"wrap",gap:4,
+              borderRadius: obsMode ? '10px 10px 0 0' : 0,
+              border: obsBorder || 'none',
+              borderBottom: obsMode ? "1px solid rgba(100,120,180,0.15)" : "1px solid #1e293b20",
+            }}>
+              <div style={{display:"flex",alignItems:"center",gap:6}}>
+                <div style={{width:7,height:7,borderRadius:"50%",background:timerState.status==="running"?phaseColor:"#334155",boxShadow:timerState.status==="running"?`0 0 8px ${phaseColor}88`:"none"}}/>
+                <span style={{fontSize:11,fontWeight:700,letterSpacing:".06em",color:"#f1f5f9"}}>STREAM HQ</span>
+                <BridgeIndicator status={bridgeStatus} />
+                {isRecording && <div style={{display:"flex",alignItems:"center",gap:4,marginLeft:4}}><div style={{width:7,height:7,borderRadius:"50%",background:"#ef4444",animation:"breathe 1s ease infinite",boxShadow:"0 0 6px #ef444488"}}/><span style={{fontSize:8,color:"#ef4444",letterSpacing:".08em",fontWeight:700}}>REC</span></div>}
+                {isDisplay && <span style={{fontSize:7,color:"#475569",letterSpacing:".1em",marginLeft:4}}>DISPLAY</span>}
+              </div>
+              {isCtrl && (
+                <div style={{display:"flex",gap:3,flexWrap:"wrap"}}>
+                  <button onClick={async()=>{try{const url=`http://${location.hostname}:9091/recording/${isRecording?'stop':'start'}`;await fetch(url,{method:'POST'});}catch(e){console.error('[Rec]',e);}}} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",border:isRecording?"1px solid #ef444444":"1px solid #1e293b",background:isRecording?"#ef444412":"transparent",color:isRecording?"#ef4444":"#64748b"}}>{isRecording?"\u25CF STOP":"\u25CB REC"}</button>
+                  <button onClick={()=>{setObsMode(!obsMode);}} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",border:obsMode?"1px solid #00f0ff44":"1px solid #1e293b",background:obsMode?"#00f0ff12":"transparent",color:obsMode?"#00f0ff":"#64748b"}}>{obsMode?"\u25C9 OBS":"\u25CB OBS"}</button>
+                  {["size","widgets","timer","commands","music"].map(p=>(
+                    <button key={p} onClick={()=>setShowPanel(showPanel===p?"none":p)} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",textTransform:"uppercase",border:showPanel===p?`1px solid ${phaseColor}44`:"1px solid #1e293b",background:showPanel===p?phaseColor+"12":"transparent",color:showPanel===p?phaseColor:"#64748b"}}>{p}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* MAIN */}
+            <div style={{flex:1,display:"flex",flexDirection:isVertical?"column":"row",minHeight:0,position:"relative"}}>
+              {/* TIMER */}
+              {showTimer && timerSection}
+              {!showTimer && <div style={{flex:1}} />}
+
+              {/* SIDEBAR */}
+              {(showNowPlaying||showTasks||showChat) && (
+              <div style={{
+                width:isVertical?"auto":280,
+                flex:isVertical?1:"none",
+                borderLeft: isVertical ? "none" : (obsMode ? "none" : "1px solid #1e293b20"),
+                borderTop: isVertical ? (obsMode ? "none" : "1px solid #1e293b20") : "none",
+                display:"flex",flexDirection:"column",overflow:"hidden",
+                background: obsBg(0.85) || 'transparent',
+                borderRadius: obsMode ? 10 : 0,
+                border: obsBorder || 'none',
+                boxShadow: obsMode ? '0 0 30px rgba(0,0,0,0.5), inset 0 1px 0 rgba(100,120,180,0.1)' : 'none',
+                margin: obsMode && !isVertical ? '8px 8px 8px 8px' : 0,
+              }}>
+                {showNowPlaying && nowPlayingSection}
+                {showChat && chatSection}
+                {showTasks && tasksSection}
+              </div>
+              )}
+
+              {/* SETTINGS PANELS */}
+              {showPanel!=="none"&&isCtrl&&(
+                <div style={{position:"absolute",top:4,right:4,width:250,maxHeight:"calc(100% - 8px)",overflowY:"auto",background:obsMode?"rgba(12,12,20,0.92)":"#0c0c14",border:"1px solid #1e293b",borderRadius:10,padding:16,zIndex:50,backdropFilter:"blur(16px)",animation:"slideUp .2s ease"}}>
+                  <button onClick={()=>setShowPanel("none")} style={{position:"absolute",top:8,right:10,background:"none",border:"none",color:"#475569",fontSize:12,cursor:"pointer"}}>{"\u2715"}</button>
+
+                  {showPanel==="size"&&(
+                    <>
+                      <div style={{fontSize:9,color:phaseColor,letterSpacing:".1em",marginBottom:12}}>OVERLAY SIZE</div>
+                      {[{l:"Width",v:overlayW,set:setOverlayW,min:300,max:1920},{l:"Height",v:overlayH,set:setOverlayH,min:300,max:1920},{l:"Panel Opacity",v:panelOpacity,set:(v)=>{setPanelOpacity(v);window.chatBridge.sendAction('set_panel_opacity',{panelOpacity:v});},min:0,max:100}].map(s=>(
+                        <div key={s.l} style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8}}>
+                          <span style={{fontSize:10,color:"#94a3b8"}}>{s.l}</span>
+                          <div style={{display:"flex",alignItems:"center",gap:6}}>
+                            <input type="range" min={s.min} max={s.max} value={s.v} onChange={e=>s.set(parseInt(e.target.value))} style={{width:80,accentColor:phaseColor}}/>
+                            <span style={{fontSize:10,color:phaseColor,fontVariantNumeric:"tabular-nums",width:36,textAlign:"right"}}>{s.v}{s.l==="Panel Opacity"?"%":""}</span>
+                          </div>
+                        </div>
+                      ))}
+                      <div style={{display:"flex",flexWrap:"wrap",gap:4,marginTop:8}}>
+                        {[[960,600,"Default"],[800,500,"Compact"],[1280,720,"720p"],[600,1080,"Sidebar"],[480,320,"Mini"]].map(([w,h,l])=>(
+                          <button key={l} onClick={()=>{setOverlayW(w);setOverlayH(h);}} style={{padding:"4px 8px",borderRadius:4,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".04em",border:(overlayW===w&&overlayH===h)?`1px solid ${phaseColor}`:"1px solid #1e293b",background:(overlayW===w&&overlayH===h)?phaseColor+"18":"transparent",color:(overlayW===w&&overlayH===h)?phaseColor:"#64748b"}}>{l}</button>
+                        ))}
+                      </div>
+                      <div style={{fontSize:8,color:"#334155",marginTop:10,lineHeight:1.5}}>
+                        For streaming software Browser Source, use ?obs=1 for transparent background. Add ?w=600&h=1080 for sidebar layout.
+                      </div>
+                    </>
+                  )}
+
+                  {showPanel==="widgets"&&(
+                    <>
+                      <div style={{fontSize:9,color:phaseColor,letterSpacing:".1em",marginBottom:12}}>VISIBLE WIDGETS</div>
+                      {[
+                        {l:"Pomodoro Timer",v:showTimer,s:setShowTimer},
+                        {l:"Now Playing",v:showNowPlaying,s:setShowNowPlaying},
+                        {l:"Task List",v:showTasks,s:setShowTasks},
+                        {l:"Chat Feed",v:showChat,s:setShowChat},
+                        {l:"Command Bar",v:showCmdBar,s:setShowCmdBar},
+                      ].map(o=>(
+                        <div key={o.l} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
+                          <div onClick={()=>o.s(!o.v)} style={{width:32,height:16,borderRadius:8,cursor:"pointer",background:o.v?phaseColor:"#334155",position:"relative",transition:"background .2s",flexShrink:0}}>
+                            <div style={{width:11,height:11,borderRadius:"50%",background:"#fff",position:"absolute",top:2.5,left:o.v?18:3,transition:"left .2s"}}/>
+                          </div>
+                          <span style={{fontSize:10,color:o.v?"#e2e8f0":"#475569"}}>{o.l}</span>
+                        </div>
+                      ))}
+                      <div style={{fontSize:8,color:"#334155",marginTop:10,lineHeight:1.5}}>
+                        Toggle widgets on/off. Hidden widgets still run in the background.
+                      </div>
+                    </>
+                  )}
+
+                  {showPanel==="timer"&&(
+                    <>
+                      <div style={{fontSize:9,color:phaseColor,letterSpacing:".1em",marginBottom:10}}>PRESETS</div>
+                      <div style={{display:"flex",flexWrap:"wrap",gap:4,marginBottom:14}}>
+                        {Object.entries(PRESETS).map(([k,v])=>(
+                          <button key={k} onClick={()=>handleChangePreset(k)} style={{padding:"4px 8px",borderRadius:5,fontSize:9,fontFamily:"inherit",cursor:"pointer",border:preset===k?`1px solid ${phaseColor}`:"1px solid #1e293b",background:preset===k?phaseColor+"18":"transparent",color:preset===k?phaseColor:"#94a3b8"}}>{v.label}</button>
+                        ))}
+                      </div>
+                      <div style={{fontSize:9,color:"#64748b",lineHeight:1.6,marginBottom:14}}>
+                        {cfg.focus}m focus \u2192 {cfg.exercise}m stretch \u2192 {cfg.short}m break<br/>Long break every {cfg.rounds} rounds ({cfg.long}m)
+                      </div>
+                      {[{icon:"\u25C9",n:"Focus",m:cfg.focus,c:PHASES.focus.color},{icon:"\u2756",n:"Stretch",m:cfg.exercise,c:PHASES.exercise.color},{icon:"\u25CC",n:"Break",m:cfg.short,c:PHASES.shortBreak.color},{icon:"\u25CE",n:"Long Break",m:cfg.long,c:PHASES.longBreak.color}].map(p=>(
+                        <div key={p.n} style={{display:"flex",alignItems:"center",gap:8,padding:"5px 8px",borderRadius:5,background:p.c+"08",border:`1px solid ${p.c}12`,marginBottom:4}}>
+                          <span style={{color:p.c,fontSize:12}}>{p.icon}</span>
+                          <span style={{fontSize:10,color:"#e2e8f0",flex:1}}>{p.n}</span>
+                          <span style={{fontSize:11,fontWeight:700,color:p.c,fontVariantNumeric:"tabular-nums"}}>{p.m}m</span>
+                        </div>
+                      ))}
+                      <div style={{fontSize:9,color:phaseColor,letterSpacing:".1em",marginTop:12,marginBottom:8}}>SOUND</div>
+                      {[{l:"Chimes",v:soundOn,toggle:()=>handleSetSound(!soundOn)},{l:"Tick (last 5s)",v:tickOn,toggle:()=>handleSetTick(!tickOn)}].map(o=>(
+                        <div key={o.l} style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}>
+                          <div onClick={o.toggle} style={{width:32,height:16,borderRadius:8,cursor:"pointer",background:o.v?phaseColor:"#334155",position:"relative",transition:"background .2s"}}>
+                            <div style={{width:11,height:11,borderRadius:"50%",background:"#fff",position:"absolute",top:2.5,left:o.v?18:3,transition:"left .2s"}}/>
+                          </div>
+                          <span style={{fontSize:9,color:"#94a3b8"}}>{o.l}</span>
+                        </div>
+                      ))}
+                      <button onClick={()=>playSound("focus")} style={{marginTop:4,padding:"4px 10px",borderRadius:5,border:`1px solid ${phaseColor}30`,background:"transparent",color:phaseColor,fontFamily:"inherit",fontSize:8,cursor:"pointer"}}>{"\u266A"} Test</button>
+                    </>
+                  )}
+
+                  {showPanel==="commands"&&(
+                    <>
+                      <div style={{fontSize:9,color:phaseColor,letterSpacing:".1em",marginBottom:10}}>VIEWER COMMANDS</div>
+                      {[["!addtask a, b, c","Add tasks"],["!done 1,2,3","Complete"],["!undone #","Reopen"],["!remove 1,2","Delete"],["!clear","Clear done"],["!tasks","List"],["!np","Now playing"],["!stretch","Random stretch"],["!help","Commands"]].map(([c,d])=>(
+                        <div key={c} style={{display:"flex",justifyContent:"space-between",padding:"3px 0",borderBottom:"1px solid #1e293b10"}}>
+                          <code style={{fontSize:9,color:phaseColor}}>{c}</code>
+                          <span style={{fontSize:8,color:"#64748b"}}>{d}</span>
+                        </div>
+                      ))}
+                      <div style={{fontSize:8,color:"#334155",marginTop:10,lineHeight:1.5}}>
+                        Viewers can use these commands from any connected chat platform (Twitch, YouTube, Kick, Facebook, Instagram).
+                        Tasks show the viewer's name and platform badge.
+                      </div>
+                    </>
+                  )}
+
+                  {showPanel==="music"&&(
+                    <>
+                      <div style={{fontSize:9,color:phaseColor,letterSpacing:".1em",marginBottom:10}}>LAST.FM AUTO-SYNC</div>
+                      <div style={{fontSize:9,color:"#94a3b8",lineHeight:1.5,marginBottom:10}}>Connect your Last.fm to auto-detect what you're playing. Syncs to all connected displays.</div>
+                      <div style={{display:"flex",gap:4,marginBottom:8}}>
+                        <input value={lastfmUser} onChange={e=>setLastfmUser(e.target.value)} placeholder="Last.fm username" style={{flex:1,padding:"5px 8px",background:"#0a0a0f",border:"1px solid #1e293b",borderRadius:5,color:"#e2e8f0",fontFamily:"inherit",fontSize:10}}/>
+                        {lastfmConnected&&<div style={{display:"flex",alignItems:"center",gap:4,padding:"0 8px",fontSize:8,color:"#4ade80"}}>{"\u25CF"} Live</div>}
+                      </div>
+                      <div style={{fontSize:8,color:"#94a3b8",lineHeight:1.6,marginTop:6}}>
+                        {"\u2022"} Pretzel Rocks \u2014 pretzel.rocks<br/>
+                        {"\u2022"} StreamBeats \u2014 streambeats.com<br/>
+                        {"\u2022"} NoCopyrightSounds \u2014 ncs.io<br/>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* COMMAND BAR */}
+            {!isDisplay && showCmdBar && (
+              <div style={{borderTop: obsMode ? "1px solid rgba(100,120,180,0.15)" : "1px solid #1e293b15", background: obsBg(0.9) || "#0a0a10", flexShrink:0, borderRadius: obsMode ? '0 0 10px 10px' : 0, border: obsBorder || 'none', borderTop: obsMode ? "1px solid rgba(100,120,180,0.15)" : "1px solid #1e293b15"}}>
+                <div ref={cmdLogRef} style={{height:isVertical?36:48,overflowY:"auto",padding:"4px 14px",display:"flex",flexDirection:"column",gap:1}}>
+                  {cmdLog.length===0&&<div style={{fontSize:9,color:obsMode?"#506080":"#252530",padding:"3px 0"}}>Type !help for commands</div>}
+                  {cmdLog.map((log,i)=>(
+                    <div key={log.ts+i} style={{fontSize:9,animation:"slideUp .2s ease",color:log.type==="error"?"#f87171":log.type==="success"?"#4ade80":"#94a3b8"}}>{log.msg}</div>
+                  ))}
+                </div>
+                <div style={{display:"flex",borderTop:"1px solid rgba(30,41,59,0.06)"}}>
+                  <div style={{padding:"8px 10px",fontSize:10,color:obsMode?"#506080":"#252530",borderRight:"1px solid rgba(30,41,59,0.06)"}}>{">"}</div>
+                  <input value={cmdInput} onChange={e=>setCmdInput(e.target.value)} placeholder="!addtask fix bug, write tests"
+                    onKeyDown={e=>{if(e.key==="Enter"){processCommand(cmdInput);setCmdInput("");}}}
+                    style={{flex:1,padding:"8px 10px",background:"transparent",border:"none",color:"#e2e8f0",fontFamily:"inherit",fontSize:10,outline:"none"}}/>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<StreamHQ />);
+  </script>
+</body>
+</html>

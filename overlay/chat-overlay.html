@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Stream HQ — Chat Overlay</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: transparent;
+      overflow: hidden;
+      font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
+    }
+    #chat-container {
+      position: fixed;
+      bottom: 20px;
+      left: 20px;
+      right: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      max-height: 100vh;
+      pointer-events: none;
+    }
+    .chat-bubble {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 8px 14px;
+      margin-bottom: 6px;
+      border-radius: 10px;
+      background: rgba(10, 10, 20, 0.82);
+      backdrop-filter: blur(12px);
+      border-left: 3px solid var(--platform-color);
+      animation: bubbleIn 0.35s ease forwards;
+      max-width: 500px;
+    }
+    .chat-bubble.exiting {
+      animation: bubbleOut 0.4s ease forwards;
+    }
+    .bubble-icon {
+      font-size: 12px;
+      flex-shrink: 0;
+      padding-top: 1px;
+    }
+    .bubble-user {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--platform-color);
+      flex-shrink: 0;
+      max-width: 100px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .bubble-text {
+      font-size: 12px;
+      color: #e2e8f0;
+      word-break: break-word;
+      line-height: 1.4;
+    }
+    @keyframes bubbleIn {
+      from { opacity: 0; transform: translateX(-16px) scale(0.95); }
+      to { opacity: 1; transform: translateX(0) scale(1); }
+    }
+    @keyframes bubbleOut {
+      from { opacity: 1; transform: translateX(0) scale(1); }
+      to { opacity: 0; transform: translateX(-12px) scale(0.95); }
+    }
+  </style>
+</head>
+<body>
+  <div id="chat-container"></div>
+
+  <script>
+    const PLATFORM_ICONS = {
+      twitch: '\uD83D\uDFE3', youtube: '\uD83D\uDD34', kick: '\uD83D\uDFE2',
+      facebook: '\uD83D\uDD35', instagram: '\uD83D\uDFE0', system: '\u2699\uFE0F',
+    };
+    const PLATFORM_COLORS = {
+      twitch: '#9146ff', youtube: '#ff4444', kick: '#53fc18',
+      facebook: '#1877f2', instagram: '#e4405f', system: '#64748b',
+    };
+
+    const params = new URLSearchParams(location.search);
+    const MAX_VISIBLE = parseInt(params.get('max')) || 6;
+    const MSG_DURATION = parseInt(params.get('duration')) || 8000; // ms before fade
+    const POSITION = params.get('pos') || 'bottom-left'; // bottom-left, bottom-right, top-left, top-right
+
+    const container = document.getElementById('chat-container');
+
+    // Position
+    container.style.left = POSITION.includes('right') ? 'auto' : '20px';
+    container.style.right = POSITION.includes('right') ? '20px' : 'auto';
+    container.style.bottom = POSITION.includes('top') ? 'auto' : '20px';
+    container.style.top = POSITION.includes('top') ? '20px' : 'auto';
+    if (POSITION.includes('right')) {
+      container.style.alignItems = 'flex-end';
+    }
+
+    const messages = [];
+
+    function addMessage(platform, username, text) {
+      const id = Date.now() + Math.random();
+      const color = PLATFORM_COLORS[platform] || '#94a3b8';
+      const icon = PLATFORM_ICONS[platform] || '\uD83D\uDCAC';
+
+      const bubble = document.createElement('div');
+      bubble.className = 'chat-bubble';
+      bubble.style.setProperty('--platform-color', color);
+      bubble.dataset.id = id;
+      bubble.innerHTML = `
+        <span class="bubble-icon">${icon}</span>
+        <span class="bubble-user">${escapeHtml(username)}</span>
+        <span class="bubble-text">${escapeHtml(text)}</span>
+      `;
+
+      container.appendChild(bubble);
+      messages.push({ id, el: bubble, timer: null });
+
+      // Schedule removal
+      const msg = messages[messages.length - 1];
+      msg.timer = setTimeout(() => removeBubble(id), MSG_DURATION);
+
+      // Remove excess
+      while (messages.length > MAX_VISIBLE) {
+        removeBubble(messages[0].id);
+      }
+    }
+
+    function removeBubble(id) {
+      const idx = messages.findIndex(m => m.id === id);
+      if (idx === -1) return;
+      const msg = messages[idx];
+      clearTimeout(msg.timer);
+      msg.el.classList.add('exiting');
+      setTimeout(() => {
+        msg.el.remove();
+        messages.splice(messages.indexOf(msg), 1);
+      }, 400);
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    // WebSocket connection to chat bridge
+    const wsHost = location.hostname;
+    const wsUrl = `ws://${wsHost}:9090`;
+    let ws = null;
+
+    function connect() {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => console.log('[ChatOverlay] Connected');
+      ws.onclose = () => { console.log('[ChatOverlay] Disconnected'); setTimeout(connect, 3000); };
+      ws.onerror = () => ws.close();
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'chat_message') {
+            addMessage(data.platform, data.username, data.message);
+          }
+        } catch (e) {}
+      };
+    }
+
+    connect();
+  </script>
+</body>
+</html>

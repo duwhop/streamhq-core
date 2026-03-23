@@ -1,0 +1,102 @@
+version: '3.8'
+
+# ═══════════════════════════════════════════════════════════
+# INNOVATORS ACADEMY — STREAMING STACK
+# ═══════════════════════════════════════════════════════════
+#
+# One command to run your entire streaming infrastructure:
+#   docker compose up -d
+#
+# Services:
+#   rtmp-relay     — Receives OBS stream, fans out to all platforms
+#   chat-bridge    — Relays viewer commands from all chat platforms
+#   overlay-server — Serves Stream HQ overlay for OBS Browser Source
+#
+# Ports:
+#   1935  — RTMP ingest (OBS connects here)
+#   8090  — RTMP stats/health
+#   9090  — Chat bridge WebSocket (overlay connects here)
+#   9091  — Chat bridge REST API
+#   8888  — Overlay web server (OBS Browser Source URL)
+#
+# All ports chosen to avoid conflict with SAILS (3000-3013, 4000-4014)
+# ═══════════════════════════════════════════════════════════
+
+services:
+  # ── RTMP MULTI-STREAM RELAY ──────────────────
+  rtmp-relay:
+    image: tiangolo/nginx-rtmp
+    container_name: rtmp-relay
+    restart: unless-stopped
+    ports:
+      - "1935:1935"    # RTMP ingest
+      - "8090:8080"    # Stats page
+    volumes:
+      - ./relay/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - streaming
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1.0'
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ── CHAT BOT BRIDGE ──────────────────────────
+  chat-bridge:
+    build: ./chat-bridge
+    container_name: chat-bridge
+    restart: unless-stopped
+    ports:
+      - "9090:9090"    # WebSocket (overlay connects)
+      - "9091:9091"    # REST API
+    env_file:
+      - ./chat-bridge/.env
+    volumes:
+      - recordings:/recordings
+    depends_on:
+      rtmp-relay:
+        condition: service_healthy
+    networks:
+      - streaming
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1.0'
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:9091/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ── OVERLAY WEB SERVER ───────────────────────
+  overlay-server:
+    image: nginx:alpine
+    container_name: overlay-server
+    restart: unless-stopped
+    ports:
+      - "8888:8888"    # OBS Browser Source URL
+    volumes:
+      - ./overlay:/usr/share/nginx/html:ro
+      - ./overlay/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - streaming
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: '0.25'
+
+volumes:
+  recordings:
+    driver: local
+
+networks:
+  streaming:
+    driver: bridge
+    name: streaming-stack

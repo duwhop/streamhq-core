@@ -1,0 +1,16 @@
+{
+  "name": "stream-chat-bot-bridge",
+  "version": "2.0.0",
+  "description": "Cross-platform chat bridge for StreamHQ",
+  "main": "chat-bot-bridge.js",
+  "scripts": {
+    "start": "node chat-bot-bridge.js",
+    "dev": "node --watch chat-bot-bridge.js"
+  },
+  "dependencies": {
+    "tmi.js": "^1.8.5",
+    "ws": "^8.16.0",
+    "dotenv": "^16.4.5",
+    "node-cron": "^3.0.3"
+  }
+}

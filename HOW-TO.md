@@ -1,0 +1,572 @@
+# Stream HQ — How To Guide
+
+> Last updated: March 23, 2026
+
+Stream HQ is a self-hosted multi-platform streaming infrastructure. This guide covers everything you need to stream to multiple platforms simultaneously, manage chat, use overlays, schedule streams, and more.
+
+---
+
+## Table of Contents
+
+1. [Quick Start (5 minutes)](#quick-start)
+2. [Architecture Overview](#architecture)
+3. [OBS Setup](#obs-setup)
+4. [Browser Studio (No OBS)](#browser-studio)
+5. [Chat System](#chat-system)
+6. [Overlays for OBS](#overlays)
+7. [Dashboard](#dashboard)
+8. [Analytics](#analytics)
+9. [Stream Scheduling](#scheduling)
+10. [Pre-Recorded Playback](#playback)
+11. [Cloud Recording](#recording)
+12. [Guest Invites](#guests)
+13. [Chat Commands](#commands)
+14. [API Reference](#api)
+15. [Troubleshooting](#troubleshooting)
+
+---
+
+## Quick Start
+
+### Prerequisites
+- Docker and Docker Compose installed
+- OBS Studio (or use the Browser Studio)
+- Twitch and/or YouTube stream keys
+
+### 1. Clone and configure
+
+```bash
+cd /opt/streamhq   # or wherever you want to install
+cp chat-bridge/.env.example chat-bridge/.env
+```
+
+### 2. Edit `.env` with your credentials
+
+```env
+# Required
+TWITCH_ENABLED=true
+TWITCH_CHANNEL=YourTwitchUsername
+TWITCH_BOT_USERNAME=YourTwitchUsername
+TWITCH_OAUTH=oauth:your_twitch_oauth_token
+
+YOUTUBE_ENABLED=true
+YOUTUBE_API_KEY=your_youtube_api_key
+
+# Optional
+KICK_ENABLED=false
+FACEBOOK_ENABLED=false
+INSTAGRAM_ENABLED=false
+```
+
+### 3. Add stream keys to the RTMP relay
+
+Edit `relay/nginx.conf` and add your platform stream keys in the `push` directives.
+
+### 4. Start everything
+
+```bash
+docker compose up -d
+```
+
+### 5. Point OBS to your relay
+
+- **Server:** `rtmp://your-server-ip:1935/live`
+- **Stream Key:** `stream`
+
+That's it! Your stream will be pushed to all configured platforms.
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────┐
+│                    Your Server                       │
+│                                                      │
+│  ┌──────────────┐   ┌───────────────┐               │
+│  │  RTMP Relay   │   │  Chat Bridge  │               │
+│  │  (nginx-rtmp) │   │  (Node.js)    │               │
+│  │  Port: 1935   │   │  WS: 9090     │               │
+│  │               │   │  API: 9091    │               │
+│  │  Receives OBS ├──►│               │               │
+│  │  stream and   │   │  Aggregates   │               │
+│  │  fans out to: │   │  chat from    │               │
+│  │  - Twitch     │   │  all platforms│               │
+│  │  - YouTube    │   │               │               │
+│  │  - Kick       │   │  Manages:     │               │
+│  │  - Facebook   │   │  - Overlay    │               │
+│  │  - Instagram  │   │  - Timer      │               │
+│  │  - Custom     │   │  - Tasks      │               │
+│  └──────────────┘   │  - Analytics   │               │
+│                      │  - Recording   │               │
+│  ┌──────────────┐   │  - Scheduling  │               │
+│  │ Overlay Server│   │  - Studio     │               │
+│  │ (nginx)       │   └───────────────┘               │
+│  │ Port: 8888    │                                    │
+│  │ Serves HTML   │                                    │
+│  └──────────────┘                                    │
+└─────────────────────────────────────────────────────┘
+
+OBS ──RTMP──► Relay ──push──► Twitch, YouTube, Kick, etc.
+                │
+                └──► Chat Bridge ──WS──► Overlay (in OBS)
+                                   │
+                                   └──► Dashboard (in browser)
+```
+
+### Services
+
+| Service | Port | Purpose |
+|---------|------|---------|
+| RTMP Relay | 1935 (RTMP), 8080 (stats) | Receives your stream and pushes to all platforms |
+| Chat Bridge | 9090 (WebSocket), 9091 (REST) | Aggregates chat, manages overlay state, analytics, recording |
+| Overlay Server | 8888 (HTTP) | Serves all HTML pages (overlay, dashboard, studio, etc.) |
+
+---
+
+## OBS Setup
+
+### Adding the RTMP Relay
+
+1. Open OBS → Settings → Stream
+2. **Service:** Custom
+3. **Server:** `rtmp://your-server:1935/live`
+4. **Stream Key:** `stream`
+5. Click OK
+
+### Adding the Overlay
+
+1. In OBS, add a **Browser Source**
+2. **URL:** `http://your-server:8888?obs=1`
+3. **Width:** 1920, **Height:** 1080
+4. Check "Shutdown source when not visible"
+5. Check "Refresh browser when scene becomes active"
+
+### Adding Chat Bubbles
+
+1. Add another **Browser Source**
+2. **URL:** `http://your-server:8888/chat-overlay.html?max=6&duration=8000&pos=bottom-left`
+3. **Width:** 600, **Height:** 400
+4. Make sure background is transparent
+
+#### Chat Overlay URL Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `max` | 6 | Maximum visible messages |
+| `duration` | 8000 | Time before message fades (ms) |
+| `pos` | bottom-left | Position: `bottom-left`, `bottom-right`, `top-left`, `top-right` |
+
+---
+
+## Browser Studio
+
+Stream directly from your browser — no OBS required.
+
+1. Open `http://your-server:8888/studio.html`
+2. Click the **Camera** thumbnail to enable your webcam
+3. Click the **Screen** thumbnail to share your screen
+4. Choose a **Scene** from the sidebar:
+   - **Camera** — Full-screen webcam
+   - **Screen** — Full-screen screen share
+   - **PiP** — Screen share with small webcam in corner
+   - **Side by Side** — Webcam and screen share split 50/50
+5. Set your **Resolution** (480p, 720p, or 1080p)
+6. Click **GO LIVE** to start streaming
+
+### How It Works
+
+The browser captures your camera and screen, composites them on a canvas, and sends the video over WebSocket to the server. The server re-encodes it with ffmpeg and pushes it to the RTMP relay.
+
+### Limitations
+
+- Higher latency than OBS (2-5 seconds glass-to-glass)
+- CPU-intensive on your local machine (canvas compositing)
+- 720p recommended (1080p may struggle on older machines)
+- Audio from microphone only (no desktop audio capture in some browsers)
+
+---
+
+## Chat System
+
+### Unified Chat Reader
+
+Open `http://your-server:8888/chat.html` in a separate browser window to see all platform chat in one place.
+
+- Platform icons show where each message came from
+- Filter buttons: ALL / TWITCH / YOUTUBE
+- Message count and command count tracked
+- Auto-scrolls, pauses when you scroll up manually
+
+### How Chat Works
+
+1. **Twitch:** Connected via IRC (tmi.js) — real-time
+2. **YouTube:** Polled via Data API v3 every 5-10 seconds
+3. **Kick:** Connected via Pusher WebSocket — real-time
+4. **Facebook:** Polled via Graph API every 8 seconds
+5. **Instagram:** Polled via Graph API every 10 seconds
+
+All messages are broadcast over WebSocket (port 9090) to all connected clients (overlay, dashboard, chat reader).
+
+---
+
+## Overlays
+
+### Main Overlay (`/?obs=1`)
+
+The main overlay includes:
+- **Pomodoro Timer** — Focus/break cycles with presets (stream: 45/10, classic: 25/5, deep: 50/10)
+- **Task List** — Add tasks from chat or the overlay controller
+- **Now Playing** — Shows current track from Last.fm
+- **Chat Feed** — Recent chat messages on screen
+- **Command Bar** — Shows latest chat commands
+
+### Widget Visibility
+
+Click the **WIDGETS** button in the overlay header to toggle individual widgets on/off:
+- Timer
+- Now Playing
+- Task List
+- Chat Feed
+- Command Bar
+
+Hidden widgets still run in the background — they're just not displayed.
+
+### Chat Overlay (`/chat-overlay.html`)
+
+Floating bubble-style chat messages for OBS. Configurable position and timing via URL parameters.
+
+---
+
+## Dashboard
+
+Open `http://your-server:8888/dashboard.html` and enter the access token (default: `streamhq-2026`).
+
+### Overview Tab
+
+- **Stream Health** — Inbound/outbound bitrate, resolution, total data, uptime
+- **Platforms** — Connection status for each platform
+- **Live Chat** — Real-time chat feed
+- **Recordings** — List of recorded files with sizes and dates
+- **Overlay Links** — Quick-copy URLs for all overlay pages
+
+### Analytics Tab
+
+- **Session Stats** — Viewers, chat total, chat rate, peak moments
+- **Viewer Chart** — Real-time viewer count graph
+- **Chat by Platform** — Breakdown with percentages
+- **Top Chatters** — Leaderboard
+- **Peak Moments** — Auto-detected chat surges
+- **Session History** — Past sessions with export
+
+### Schedule Tab
+
+- **Add Stream** — Schedule upcoming streams with title, date/time, recurring pattern
+- **Playback Controls** — Start/stop pre-recorded playback
+- **Event List** — Upcoming, live, completed, and cancelled events
+
+---
+
+## Analytics
+
+Analytics sessions track everything that happens during a stream:
+
+- **Chat metrics:** Total messages, per-platform breakdown, chat rate (msgs/min), top chatters, command count
+- **Viewer counts:** Current viewers, peak viewers, 30-second polling from Twitch and YouTube
+- **Peak moments:** Auto-detected when chat rate hits 2x the rolling average
+
+### Auto-Start
+
+Analytics sessions automatically start when the RTMP relay detects an incoming stream, and end 60 seconds after the stream stops. You can also manually start/stop sessions from the dashboard.
+
+### Export
+
+Click **EXPORT** on any session in the history to download the full JSON data.
+
+---
+
+## Scheduling
+
+### Adding a Scheduled Stream
+
+1. Go to Dashboard → Schedule tab
+2. Fill in the form:
+   - **Title:** Name of your stream
+   - **Start Time:** When you plan to go live
+   - **End Time:** (Optional) When to auto-stop
+   - **Recurring:** One-time, daily, weekly, or monthly
+   - **Pre-Recorded File:** (Optional) Play a recording instead of live
+3. Click **ADD TO SCHEDULE**
+
+### What Happens Automatically
+
+- **15 min before:** Pre-stream countdown overlay appears on the main overlay
+- **At start time:** Recording auto-starts, analytics session begins
+- **At end time:** Recording stops, analytics session ends, playback stops (if pre-recorded)
+- **Recurring:** Next occurrence is auto-scheduled
+
+### Conflict Detection
+
+You can't schedule two streams that overlap. The system will warn you.
+
+---
+
+## Playback
+
+Play pre-recorded videos through the RTMP relay as if they were live.
+
+### From the Dashboard
+
+- **Play All Recordings** — Plays all MP4 files in order
+- **Loop All** — Plays all recordings on repeat
+- **Shuffle + Loop** — Random order, continuous play
+
+### From the API
+
+```bash
+# Start playing a specific file
+curl -X POST http://your-server:9091/playback/start \
+  -H 'Content-Type: application/json' \
+  -d '{"file": "stream-2026-03-22T14-00-00-000.mp4", "loop": true}'
+
+# Stop playback
+curl -X POST http://your-server:9091/playback/stop
+```
+
+### How It Works
+
+ffmpeg reads the video at native framerate (`-re` flag) and pushes it to the RTMP relay. To viewers on Twitch/YouTube, it looks like a live stream.
+
+---
+
+## Recording
+
+### Starting a Recording
+
+- **Dashboard:** Click the REC button in the Stream Health card
+- **API:** `POST http://your-server:9091/recording/start`
+- **Automatic:** Recordings auto-start when a scheduled stream begins
+
+### Recording Details
+
+- **Format:** MP4, segmented every hour for crash safety
+- **Codec:** Copy (no transcoding — fast, low CPU)
+- **Storage:** Docker volume at `/recordings`
+- **Cleanup:** Recordings older than 7 days are auto-deleted daily
+
+### Listing Recordings
+
+- **Dashboard:** Recordings card shows all files
+- **API:** `GET http://your-server:9091/recordings`
+
+---
+
+## Guests
+
+### Inviting a Guest
+
+1. Open the Browser Studio (`/studio.html`)
+2. In the sidebar, click **CREATE ROOM**
+3. Copy the invite link and send it to your guest
+4. Guest opens the link, clicks **JOIN STREAM**
+
+### Host Controls
+
+- **Mute:** Toggle a guest's microphone
+- **Kick:** Remove a guest from the room
+- **Layout:** Change how guests appear (side-by-side, PiP, grid)
+
+### Guest Experience
+
+Guests only need a browser — no software install. They grant camera/mic access and join with one click.
+
+### Limitations
+
+- Maximum 3 guests per room
+- Guests need a modern browser (Chrome, Firefox, Edge)
+- Audio and video are shared with the host but not yet composited into the stream canvas (WebRTC integration pending)
+
+---
+
+## Chat Commands
+
+Viewers can use these commands from any platform:
+
+| Command | Example | Description |
+|---------|---------|-------------|
+| `!addtask` / `!task` / `!add` | `!addtask Fix the login bug` | Add a task to the task list |
+| `!done` / `!complete` | `!done 3` | Mark task #3 as complete |
+| `!undone` / `!undo` | `!undone 3` | Unmark task #3 |
+| `!remove` / `!rm` | `!remove 3` | Remove task #3 |
+| `!clear` | `!clear` | Remove all completed tasks |
+| `!tasks` / `!list` | `!tasks` | Show current tasks |
+| `!np` / `!song` / `!nowplaying` | `!np` | Show current playing song |
+| `!stretch` | `!stretch` | Show a random stretch |
+| `!help` | `!help` | Show available commands |
+
+### Multiple items
+```
+!addtask Fix bug, Write tests, Update docs
+!done 1,2,3
+```
+
+---
+
+## API Reference
+
+Base URL: `http://your-server:9091`
+
+### Status & Health
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/health` | GET | Simple health check |
+| `/health/full` | GET | Comprehensive health check (all services) |
+| `/status` | GET | Full bridge status with overlay state |
+| `/stats` | GET | RTMP relay stream stats |
+
+### Recording
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/recording/start` | POST | Start recording |
+| `/recording/stop` | POST | Stop recording |
+| `/recording/status` | GET | Recording state |
+| `/recordings` | GET | List all recordings |
+
+### Analytics
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/analytics/current` | GET | Current session stats |
+| `/analytics/sessions` | GET | Session history |
+| `/analytics/session/start` | POST | Start session manually. Body: `{ "title": "..." }` |
+| `/analytics/session/end` | POST | End current session |
+| `/analytics/export/:id` | GET | Export full session data as JSON |
+
+### Schedule
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/schedule` | GET | All events |
+| `/schedule` | POST | Add event. Body: `{ "title", "startTime", "endTime?", "recurring?", "playbackFile?" }` |
+| `/schedule/upcoming` | GET | Future events only |
+| `/schedule/next` | GET | Next upcoming event |
+| `/schedule/:id` | DELETE | Cancel an event |
+
+### Playback
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/playback/start` | POST | Start playback. Body: `{ "file?", "files?", "loop?", "shuffle?" }` |
+| `/playback/stop` | POST | Stop playback |
+| `/playback/status` | GET | Playback state |
+
+### Studio
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/studio/status` | GET | Studio streaming state and rooms |
+| `ws://server:9091/studio?role=host` | WS | Studio WebSocket (binary media + JSON control) |
+| `ws://server:9091/studio?role=guest&room=xxx` | WS | Guest WebSocket |
+
+### Commands
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/command` | POST | Inject a chat command. Body: `{ "platform", "username", "message" }` |
+
+---
+
+## Troubleshooting
+
+### Stream not reaching platforms
+
+1. Check relay is running: `docker compose ps`
+2. Check relay stats: `curl http://localhost:8080/stat`
+3. Verify stream keys in `relay/nginx.conf`
+4. Check relay logs: `docker compose logs rtmp-relay`
+
+### Chat not showing up
+
+1. Check bridge is running: `curl http://localhost:9091/health`
+2. Check platform connections: `curl http://localhost:9091/status`
+3. For YouTube: Verify `YOUTUBE_ENABLED=true` and API key is valid
+4. For Twitch: Verify OAuth token hasn't expired
+
+### Docker `.env` changes not taking effect
+
+`docker compose restart` **does not** reload `.env` files. Use:
+
+```bash
+docker compose up -d --force-recreate chat-bridge
+```
+
+### Code changes not taking effect
+
+The Dockerfile copies code at build time. After changing `.js` files:
+
+```bash
+docker compose build --no-cache chat-bridge
+docker compose up -d --force-recreate chat-bridge
+```
+
+### YouTube API quota exceeded
+
+YouTube Data API v3 has a daily quota (10,000 units). Each `liveChat/messages` call costs 5 units. For a 4-hour stream polling every 10 seconds, that's ~7,200 units. Solutions:
+- Increase polling interval in the YouTube adapter
+- Apply for higher quota in Google Cloud Console
+
+### Overlay not connecting
+
+1. Check WebSocket URL matches your server address
+2. If behind nginx reverse proxy, ensure WebSocket upgrade is configured
+3. Check browser console for connection errors
+
+### Recording fails to start
+
+1. Ensure ffmpeg is installed: `docker exec chat-bridge ffmpeg -version`
+2. Check there's an active RTMP stream to record
+3. Check disk space: `docker exec chat-bridge df -h /recordings`
+
+---
+
+## Docker Commands Cheat Sheet
+
+```bash
+# Start all services
+docker compose up -d
+
+# View logs
+docker compose logs -f chat-bridge
+docker compose logs -f rtmp-relay
+
+# Rebuild after code changes
+docker compose build --no-cache chat-bridge
+docker compose up -d --force-recreate chat-bridge
+
+# Check container health
+docker compose ps
+
+# Stop everything
+docker compose down
+
+# View recording files
+docker exec chat-bridge ls -la /recordings/
+```
+
+---
+
+## Pages & URLs
+
+| URL | Description |
+|-----|-------------|
+| `:8888/?obs=1` | Main overlay for OBS |
+| `:8888/chat-overlay.html` | Floating chat bubbles for OBS |
+| `:8888/chat.html` | Unified chat reader (for you) |
+| `:8888/dashboard.html` | Stream dashboard (token: `streamhq-2026`) |
+| `:8888/studio.html` | Browser-based streaming studio |
+| `:8888/guest.html?room=xxx` | Guest join page |
+| `:8888/app.html` | Landing page / user dashboard |
+| `:8888/content-tracker.html` | Content pipeline tracker |
+| `:9091/health/full` | Full health check JSON |
