@@ -38,6 +38,7 @@ Stream HQ is a self-hosted multi-platform streaming infrastructure. This guide c
 ```bash
 cd /opt/streamhq   # or wherever you want to install
 cp chat-bridge/.env.example chat-bridge/.env
+cp relay/nginx.conf.example relay/nginx.conf
 ```
 
 ### 2. Edit `.env` with your credentials
@@ -60,7 +61,7 @@ INSTAGRAM_ENABLED=false
 
 ### 3. Add stream keys to the RTMP relay
 
-Edit `relay/nginx.conf` and add your platform stream keys in the `push` directives.
+Edit `relay/nginx.conf` and add your platform stream keys in the `push` directives. This file is ignored by git so your keys stay private; never put real keys in `nginx.conf.example`.
 
 ### 4. Start everything
 

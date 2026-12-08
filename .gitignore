@@ -3,3 +3,9 @@ node_modules/
 recordings/
 .DS_Store
 *.log
+
+# Real relay config contains stream keys - copy from nginx.conf.example
+/relay/nginx.conf
+/relay/nginx.conf.*
+/relay/.nginx.conf*
+!/relay/nginx.conf.example

@@ -41,6 +41,7 @@ OBS ──RTMP──► Relay ──push──► Twitch, YouTube, Kick, Faceboo
 git clone https://github.com/duwhop/streamhq-core.git
 cd streamhq-core
 cp chat-bridge/.env.example chat-bridge/.env
+cp relay/nginx.conf.example relay/nginx.conf
 ```
 
 ### 2. Edit `chat-bridge/.env` with your credentials
@@ -57,7 +58,7 @@ YOUTUBE_API_KEY=your_youtube_api_key
 
 ### 3. Add stream keys to the RTMP relay
 
-Edit `relay/nginx.conf` and add your platform stream keys in the `push` directives.
+Edit `relay/nginx.conf` and add your platform stream keys in the `push` directives. This file is ignored by git so your keys stay private; never put real keys in `nginx.conf.example`.
 
 ### 4. Start everything
 
