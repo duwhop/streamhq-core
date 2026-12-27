@@ -206,9 +206,7 @@
     function DiscordPanel({ color }) {
       const url = `http://${location.hostname}:9091/dashboard/discord`;
       const [info, setInfo] = useState(null);
-      const [name, setName] = useState("");
-      const [title, setTitle] = useState("");
-      const [category, setCategory] = useState("");
+      const [edits, setEdits] = useState({}); // Only what was typed here and not saved yet
       const [note, setNote] = useState("");
 
       const call = async (path, options) => {
@@ -218,11 +216,18 @@
         setInfo(data);
         return data;
       };
+      // Keeps the boxes current, because they are cleared when a stream ends
       useEffect(() => {
-        call("").then(d => { setName(d.streamerName); setTitle(d.title); setCategory(d.category); }).catch(() => setNote("Could not reach the bridge."));
+        const load = () => call("").catch(() => setNote("Could not reach the bridge."));
+        load();
+        const timer = setInterval(load, 10000);
+        return () => clearInterval(timer);
       }, []);
 
-      const save = async () => setName((await call("", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ streamerName: name, title, category }) })).streamerName);
+      const save = async () => {
+        await call("", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(edits) });
+        setEdits({});
+      };
       const run = async (action, done) => {
         setNote("");
         try { await action(); setNote(done); } catch (e) { setNote(e.message || "Could not reach the bridge."); }
@@ -242,16 +247,18 @@
           <div style={{fontSize:9,color,letterSpacing:".1em",marginBottom:8}}>DISCORD ANNOUNCEMENT</div>
           <div style={{fontSize:9,color:"#94a3b8",lineHeight:1.5,marginBottom:10}}>{state}</div>
           <div style={label}>Streamer name</div>
-          <input aria-label="Streamer name" value={name} maxLength={80} onChange={e=>setName(e.target.value)} placeholder="The name viewers know you by" style={input}/>
+          <input aria-label="Streamer name" value={edits.streamerName ?? info?.streamerName ?? ""} maxLength={80} onChange={e=>setEdits({...edits,streamerName:e.target.value})} placeholder="The name viewers know you by" style={input}/>
           <div style={label}>What you're streaming</div>
-          <input aria-label="Stream title" value={title} maxLength={140} onChange={e=>setTitle(e.target.value)} placeholder="Title" style={input}/>
-          <input aria-label="Game or category" value={category} maxLength={100} onChange={e=>setCategory(e.target.value)} placeholder="Game or category" style={input}/>
+          <input aria-label="Stream title" value={edits.title ?? info?.title ?? ""} maxLength={140} onChange={e=>setEdits({...edits,title:e.target.value})} placeholder="Title" style={input}/>
+          <input aria-label="Game or category" value={edits.category ?? info?.category ?? ""} maxLength={100} onChange={e=>setEdits({...edits,category:e.target.value})} placeholder="Game or category" style={input}/>
+          <div style={label}>Playing with (optional)</div>
+          <input aria-label="Gamer tags" value={edits.guests ?? info?.guests ?? ""} maxLength={450} onChange={e=>setEdits({...edits,guests:e.target.value})} placeholder="Gamer tags, separated by commas" style={input}/>
           <div style={{display:"flex",gap:6}}>
             <button onClick={()=>run(save,"Saved for your next announcement.")} style={button}>SAVE</button>
             <button disabled={!info?.configured} onClick={()=>run(async()=>{await save();await call("/test",{method:"POST"});},"Test posted. Check your Discord channel.")} style={{...button,opacity:info?.configured?1:0.4}}>SEND TEST</button>
           </div>
           <div role="status" style={{fontSize:9,color:"#94a3b8",lineHeight:1.5,marginTop:8}}>{note || failed}</div>
-          <div style={{fontSize:8,color:"#64748b",marginTop:8,lineHeight:1.5}}>The name stays until you change it. If the title is empty, it uses your scheduled title, then your Twitch title and category.</div>
+          <div style={{fontSize:8,color:"#64748b",marginTop:8,lineHeight:1.5}}>Your name stays until you change it. The rest clears after each stream. If the title is empty, it uses your scheduled title, then your Twitch title and category.</div>
         </>
       );
     }

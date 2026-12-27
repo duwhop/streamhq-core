@@ -415,6 +415,10 @@ Your Twitch link is added for you when `TWITCH_ENABLED=true`. Set `DISCORD_MENTI
 
 The message uses the streamer name you set in StreamHQ. It never uses your Discord name. Type it once in the control page's **DISCORD** panel and it stays until you change it. If that is empty, StreamHQ uses `STREAMER_NAME` from `chat-bridge/.env`, then your Twitch channel name.
 
+### Playing With Others
+
+Type their gamer tags in the **DISCORD** panel's **Playing with** box, separated by commas, before you go live. The message then says "**You** ft **Tag1**, **Tag2** is live!". Leave the box empty and there is no "ft". The box clears after each stream, and tags typed there never ping anyone. It takes up to 10 tags.
+
 ### What It Says You Are Streaming
 
 StreamHQ uses the first of these it finds:
@@ -496,7 +500,7 @@ Base URL: `http://your-server:9091`
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/dashboard/discord` | GET | Announcement status and what you're streaming |
-| `/dashboard/discord` | POST | Set your streamer name and what you're streaming. Body: `{ "streamerName": "...", "title": "...", "category": "..." }` |
+| `/dashboard/discord` | POST | Set your streamer name, what you're streaming and who with. Fields you leave out don't change. Body: `{ "streamerName": "...", "title": "...", "category": "...", "guests": "tag1, tag2" }` |
 | `/dashboard/discord/test` | POST | Post a test message (once every 30 seconds) |
 
 ### Schedule

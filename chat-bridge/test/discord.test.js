@@ -89,6 +89,45 @@ test('uses the streamer name set in StreamHQ, and keeps it for later streams', a
   assert.equal(s.discord.status().streamerName, 'From Env');
 });
 
+test('adds the players typed for this stream, and leaves "ft" out without any', async () => {
+  const s = setup();
+  s.discord.setInfo({ streamerName: 'Ket', guests: ' @ace_gamer, Nova,, Nova ' });
+  assert.equal(s.discord.status().guests, 'ace_gamer, Nova');
+  await s.run(true, 5 * MINUTE);
+  await s.run(false, MINUTE);
+  s.discord.setInfo({ title: 'Next one' }); // Changing the title doesn't bring the players along
+  await s.run(false, 20 * MINUTE);
+  assert.equal(s.discord.status().guests, '');
+  await s.run(true, 5 * MINUTE);
+  assert.deepEqual(s.posts.map((p) => p.body.content), [
+    '🔴 **Ket** ft **ace\\_gamer**, **Nova** is live!',
+    '🔴 **Ket** is live!',
+  ]);
+  assert.equal(s.posts[1].body.embeds[0].title, 'Next one');
+});
+
+test('forgets the players when the bridge was down between two streams', async () => {
+  const s = setup();
+  s.discord.setInfo({ guests: 'Nova' });
+  await s.run(true, 5 * MINUTE);
+  clock += 60 * MINUTE;
+  s.restart();
+  await s.run(false, 10_000);
+  await s.run(true, 5 * MINUTE);
+  assert.match(s.posts[0].body.content, /Nova/);
+  assert.doesNotMatch(s.posts[1].body.content, /ft|Nova/);
+});
+
+test('typed names cannot ping anyone, even when pings are on', async () => {
+  env.DISCORD_MENTION = 'here';
+  const s = setup();
+  s.discord.setInfo({ streamerName: '@everyone', guests: '@everyone, x @here, <@&123>, <@456>' });
+  await s.run(true, MINUTE);
+  const { content } = s.posts[0].body;
+  assert.equal(content.match(/@(?:everyone|here|&?\d)/g).join(), '@here', 'only the ping from the settings');
+  assert.ok(content.startsWith('@here '));
+});
+
 test('ignores a connection that only lasts a moment', async () => {
   const s = setup();
   await s.run(true, 10_000);

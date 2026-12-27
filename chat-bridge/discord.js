@@ -27,6 +27,8 @@ const STALE_STATS_MS = 30_000;
 const TEST_COOLDOWN_MS = 30_000;
 const MAX_ATTEMPTS = 5;
 const NAME_MAX = 80;
+const GUESTS_MAX = 10;
+const GUEST_MAX = 40;
 const TITLE_MAX = 140;
 const CATEGORY_MAX = 100;
 
@@ -43,6 +45,17 @@ function cleanText(value, max) {
 }
 
 const escapeMarkdown = (text) => text.replace(/[\\*_~`|>#[\]()]/g, '\\$&');
+
+// Names go in the part of the message that can ping people. An invisible space
+// after "@" stops a typed "@everyone" from working, even when DISCORD_MENTION is on.
+const escapeName = (text) => escapeMarkdown(text).replace(/@/g, '@\u200b');
+
+/** "@one, two" to ['one', 'two'] */
+function parseGuests(value) {
+  const names = (typeof value === 'string' ? value : '').split(',')
+    .map((name) => cleanText(cleanText(name, 200).replace(/^@+/, ''), GUEST_MAX)).filter(Boolean);
+  return [...new Set(names)].slice(0, GUESTS_MAX);
+}
 
 // ── Configuration ────────────────────────────
 
@@ -139,8 +152,9 @@ async function fetchTwitchInfo({ channel, clientId, clientSecret, chatToken }, f
 
 // ── Message ──────────────────────────────────
 
-function buildMessage(config, { streamerName = config.streamerName, title, category, startedAt, test }) {
-  const name = escapeMarkdown(streamerName) || 'The stream';
+function buildMessage(config, { streamerName = config.streamerName, guests = [], title, category, startedAt, test }) {
+  const featuring = guests.length ? ` ft ${guests.map((g) => `**${escapeName(g)}**`).join(', ')}` : '';
+  const who = `**${escapeName(streamerName) || 'The stream'}**${featuring}`;
   const embed = { color: 0xef4444 };
   if (title) embed.title = escapeMarkdown(title).slice(0, 256);
   if (category) embed.description = `Streaming **${escapeMarkdown(category)}**`;
@@ -157,8 +171,8 @@ function buildMessage(config, { streamerName = config.streamerName, title, categ
 
   const message = {
     content: test
-      ? `🧪 Test from StreamHQ. When a stream starts, this will say: 🔴 **${name}** is live!`
-      : `${config.mention.text}🔴 **${name}** is live!`,
+      ? `🧪 Test from StreamHQ. When a stream starts, this will say: 🔴 ${who} is live!`
+      : `${config.mention.text}🔴 ${who} is live!`,
     allowed_mentions: test ? { parse: [] } : config.mention.allowed,
   };
   if (embed.title || embed.description || embed.fields) message.embeds = [embed];
@@ -173,7 +187,7 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
   config.problems.forEach((p) => console.error(`[Discord] ${p}`));
 
   // Kept on disk, so restarting the bridge mid-stream doesn't announce it again
-  let saved = { open: false, done: false, lastLiveAt: 0, streamerName: '', title: '', category: '', infoSetAt: 0 };
+  let saved = { open: false, done: false, lastLiveAt: 0, streamerName: '', title: '', category: '', guests: [], setAt: {} };
   let lastSave = 0;
   let live = false;
   let attempts = 0;
@@ -196,8 +210,13 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
   }
 
   function finishStream() {
-    // The typed title was for the stream that just ended, unless it was changed since
-    if (saved.done && saved.infoSetAt <= saved.lastLiveAt) { saved.title = ''; saved.category = ''; }
+    // What was typed was for the stream that just ended, except anything typed since.
+    // It is kept if the stream was too short to be announced, such as a quick test.
+    if (saved.done || !config.webhookUrl || webhookRejected) {
+      for (const [field, empty] of [['title', ''], ['category', ''], ['guests', []]]) {
+        if ((saved.setAt[field] || 0) <= saved.lastLiveAt) saved[field] = empty;
+      }
+    }
     saved.open = false;
     saved.done = false;
     save();
@@ -259,7 +278,7 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
         category = category || twitch?.category || '';
       } catch (e) { console.warn('[Discord] Could not get the title from Twitch:', e.message); }
     }
-    return { streamerName: streamerName(), title, category };
+    return { streamerName: streamerName(), guests: saved.guests, title, category };
   }
 
   /** Call after every relay check. */
@@ -296,11 +315,13 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
     } finally { busy = false; }
   }
 
-  function setInfo({ streamerName: name, title, category } = {}) {
-    if (name !== undefined) saved.streamerName = cleanText(name, NAME_MAX);
-    saved.title = cleanText(title, TITLE_MAX);
-    saved.category = cleanText(category, CATEGORY_MAX);
-    saved.infoSetAt = now();
+  /** Changes only the fields it is given. */
+  function setInfo({ streamerName: name, title, category, guests }) {
+    const set = (field, value) => { saved[field] = value; saved.setAt[field] = now(); };
+    if (name !== undefined) set('streamerName', cleanText(name, NAME_MAX));
+    if (title !== undefined) set('title', cleanText(title, TITLE_MAX));
+    if (category !== undefined) set('category', cleanText(category, CATEGORY_MAX));
+    if (guests !== undefined) set('guests', parseGuests(guests));
     save();
   }
 
@@ -313,6 +334,7 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
       streamerName: streamerName(),
       title: saved.title,
       category: saved.category,
+      guests: saved.guests.join(', '),
       lastResult,
     };
   }
