@@ -11,6 +11,7 @@ Self-hosted multi-platform streaming toolkit. Stream to Twitch, YouTube, Kick, F
 - **Analytics** — Session tracking, viewer counts, peak moments, chat breakdowns
 - **Cloud Recording** — MP4 segments with 7-day auto-cleanup
 - **Stream Scheduling** — Countdown overlays, recurring events, pre-recorded playback
+- **Discord Announcements** — Posts in your Discord channel when you go live, with what you're streaming
 - **Browser Studio** — Stream without OBS using just a browser (camera + screen compositing)
 - **Guest Invites** — Bring guests on stream with a shareable link
 

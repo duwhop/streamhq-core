@@ -20,9 +20,10 @@ Stream HQ is a self-hosted multi-platform streaming infrastructure. This guide c
 10. [Pre-Recorded Playback](#playback)
 11. [Cloud Recording](#recording)
 12. [Guest Invites](#guests)
-13. [Chat Commands](#commands)
-14. [API Reference](#api)
-15. [Troubleshooting](#troubleshooting)
+13. [Discord Announcements](#discord-announcements)
+14. [Chat Commands](#commands)
+15. [API Reference](#api)
+16. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -389,6 +390,51 @@ Guests only need a browser — no software install. They grant camera/mic access
 
 ---
 
+## Discord Announcements
+
+When you go live, StreamHQ posts one message in your Discord channel with your streamer name, what you are streaming and links to watch.
+
+### Setup
+
+1. **Make a webhook in Discord.** Open the channel's settings → **Integrations** → **Webhooks** → **New Webhook** → **Copy Webhook URL**. You need the Manage Webhooks permission.
+2. **Add it to `chat-bridge/.env` on your server.** Treat the address like a password: anyone who has it can post in your channel.
+
+```env
+DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
+STREAMER_NAME=Your streamer name
+DISCORD_WATCH_LINKS=https://www.youtube.com/@you/live,https://kick.com/you
+DISCORD_MENTION=
+```
+
+3. **Reload the settings:** `docker compose up -d --force-recreate chat-bridge`
+4. **Send a test.** Open `http://your-server:8888/`, click **DISCORD**, check your streamer name, then **SEND TEST**.
+
+Your Twitch link is added for you when `TWITCH_ENABLED=true`. Set `DISCORD_MENTION` to `everyone`, `here` or a role ID to ping people. Tests never ping anyone.
+
+### Your Streamer Name
+
+The message uses the streamer name you set in StreamHQ. It never uses your Discord name. Type it once in the control page's **DISCORD** panel and it stays until you change it. If that is empty, StreamHQ uses `STREAMER_NAME` from `chat-bridge/.env`, then your Twitch channel name.
+
+### What It Says You Are Streaming
+
+StreamHQ uses the first of these it finds:
+
+1. The title and category you typed in the **DISCORD** panel. They are used for one stream, then cleared.
+2. The title of a scheduled stream that starts within 30 minutes of you going live.
+3. Your current title and category on Twitch. This needs `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, or `TWITCH_OAUTH_TOKEN`.
+
+If it finds nothing, the message only says that you are live.
+
+### When It Posts
+
+- About 30 seconds after your stream reaches the relay, so a quick connection test is not announced.
+- Once per stream. If your connection drops and comes back within 10 minutes, or the chat bridge restarts, it does not post again.
+- If Discord is busy or down, it tries up to 5 times. The **DISCORD** panel shows the last problem.
+
+If you are live and nothing is posted, check that `relay/nginx.conf` starts with `worker_processes 1;`. With more workers, StreamHQ often can't see your stream. After changing it, run `docker compose up -d --force-recreate rtmp-relay`. This cuts off a running stream, so do it while you are offline.
+
+---
+
 ## Chat Commands
 
 Viewers can use these commands from any platform:
@@ -444,6 +490,14 @@ Base URL: `http://your-server:9091`
 | `/analytics/session/start` | POST | Start session manually. Body: `{ "title": "..." }` |
 | `/analytics/session/end` | POST | End current session |
 | `/analytics/export/:id` | GET | Export full session data as JSON |
+
+### Discord
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/dashboard/discord` | GET | Announcement status and what you're streaming |
+| `/dashboard/discord` | POST | Set your streamer name and what you're streaming. Body: `{ "streamerName": "...", "title": "...", "category": "..." }` |
+| `/dashboard/discord/test` | POST | Post a test message (once every 30 seconds) |
 
 ### Schedule
 
