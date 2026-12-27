@@ -5,7 +5,8 @@
   "main": "chat-bot-bridge.js",
   "scripts": {
     "start": "node chat-bot-bridge.js",
-    "dev": "node --watch chat-bot-bridge.js"
+    "dev": "node --watch chat-bot-bridge.js",
+    "test": "node --test"
   },
   "dependencies": {
     "tmi.js": "^1.8.5",

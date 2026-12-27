@@ -50,7 +50,6 @@ const C = {
   // YouTube
   youtubeEnabled: process.env.YOUTUBE_ENABLED === 'true',
   youtubeApiKey: process.env.YOUTUBE_API_KEY || '',
-  youtubeLiveChatId: process.env.YOUTUBE_LIVE_CHAT_ID || '',
 
   // Kick
   kickEnabled: process.env.KICK_ENABLED === 'true',
@@ -58,13 +57,9 @@ const C = {
 
   // Facebook
   facebookEnabled: process.env.FACEBOOK_ENABLED === 'true',
-  facebookPageToken: process.env.FACEBOOK_PAGE_ACCESS_TOKEN || '',
-  facebookLiveVideoId: process.env.FACEBOOK_LIVE_VIDEO_ID || '',
 
   // Instagram (via Facebook Graph API)
   instagramEnabled: process.env.INSTAGRAM_ENABLED === 'true',
-  instagramPageToken: process.env.INSTAGRAM_PAGE_ACCESS_TOKEN || '',
-  instagramLiveMediaId: process.env.INSTAGRAM_LIVE_MEDIA_ID || '',
 };
 
 // ═══════════════════════════════════════════
@@ -328,8 +323,11 @@ const state = {
 };
 
 function setPlatformStatus(platform, status, detail = '') {
+  const last = state.platforms[platform];
+  if (last && last.status === status && last.detail === detail) return;
   state.platforms[platform] = { status, detail, updatedAt: Date.now() };
   console.log(`  ${platformIcon(platform)} ${platform}: ${status}${detail ? ' — ' + detail : ''}`);
+  sendToOverlay({ type: 'platform_status', platforms: state.platforms });
 }
 
 function platformIcon(p) {
@@ -501,6 +499,8 @@ function changePreset(preset) {
 // ═══════════════════════════════════════════
 const wss = new WebSocket.Server({ port: C.wsPort });
 const overlayClients = new Set();
+const { createFeed, startChatReaders } = require('./live-chat');
+const chatFeed = createFeed();
 
 function broadcastState(extra = {}) {
   sendToOverlay({
@@ -522,6 +522,8 @@ wss.on('connection', (ws) => {
     commandCount: state.commandCount,
     uptime: Date.now() - state.startTime,
   }));
+
+  ws.send(JSON.stringify({ type: 'chat_history', messages: chatFeed.history() }));
 
   ws.send(JSON.stringify({
     type: 'system',
@@ -682,17 +684,20 @@ const COMMANDS = [
   '!np', '!song', '!nowplaying', '!stretch', '!help',
 ];
 
-function handleChatMessage(platform, username, message) {
-  const trimmed = message.trim();
+// id and sentAt come from the platform. Without them the message counts as new.
+function handleChatMessage(platform, username, message, { id, sentAt } = {}) {
+  const entry = chatFeed.add({ platform, username, message, id, sentAt });
+  if (!entry) return;
+  const trimmed = entry.message;
 
   // Broadcast ALL chat messages to overlay clients (for chat reader)
   sendToOverlay({
     type: 'chat_message',
-    platform,
-    username,
-    message: trimmed,
-    timestamp: Date.now(),
+    ...entry,
   });
+
+  // Sent before this server started, so any command in it has already run
+  if (entry.old) return;
 
   // Track in analytics
   analytics.trackChat(platform, username);
@@ -775,279 +780,24 @@ if (C.twitchEnabled) {
 
   client.on('message', (channel, tags, message, self) => {
     if (self) return;
-    handleChatMessage('twitch', tags['display-name'] || tags.username, message);
+    handleChatMessage('twitch', tags['display-name'] || tags.username, message, {
+      id: tags.id,
+      sentAt: Number(tags['tmi-sent-ts']) || undefined,
+    });
   });
 
+  client.on('connected', () => setPlatformStatus('twitch', 'connected', `#${C.twitchChannel}`));
   client.on('disconnected', () => setPlatformStatus('twitch', 'disconnected'));
   global._twitchClient = client;
 }
 
 // ═══════════════════════════════════════════
-// YOUTUBE ADAPTER
+// YOUTUBE, KICK, FACEBOOK, INSTAGRAM (see live-chat.js)
 // ═══════════════════════════════════════════
-if (C.youtubeEnabled && C.youtubeApiKey) {
-  let ytPageToken = '';
-  let ytInterval = 10000;
-  let ytStarted = false;
-
-  async function pollYoutube() {
-    try {
-      let chatId = C.youtubeLiveChatId;
-      if (!chatId) {
-        const bRes = await fetch(
-          `https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet&broadcastStatus=active&key=${C.youtubeApiKey}`
-        );
-        const bData = await bRes.json();
-        chatId = bData.items?.[0]?.snippet?.liveChatId;
-        if (!chatId) {
-          if (!ytStarted) setPlatformStatus('youtube', 'waiting', 'No active broadcast found');
-          setTimeout(pollYoutube, 30000);
-          return;
-        }
-      }
-
-      const params = new URLSearchParams({
-        liveChatId: chatId,
-        part: 'snippet,authorDetails',
-        maxResults: '200',
-        key: C.youtubeApiKey,
-      });
-      if (ytPageToken) params.set('pageToken', ytPageToken);
-
-      const res = await fetch(`https://www.googleapis.com/youtube/v3/liveChat/messages?${params}`);
-      const data = await res.json();
-
-      if (data.error) {
-        setPlatformStatus('youtube', 'error', data.error.message);
-        setTimeout(pollYoutube, 30000);
-        return;
-      }
-
-      if (!ytStarted) {
-        setPlatformStatus('youtube', 'connected', `chatId: ${chatId.slice(0, 12)}...`);
-        ytStarted = true;
-      }
-
-      ytPageToken = data.nextPageToken || '';
-      ytInterval = data.pollingIntervalMillis || 10000;
-
-      if (data.items) {
-        data.items.forEach((item) => {
-          const message = item.snippet?.displayMessage || '';
-          const username = item.authorDetails?.displayName || 'YouTuber';
-          handleChatMessage('youtube', username, message);
-        });
-      }
-    } catch (err) {
-      setPlatformStatus('youtube', 'error', err.message);
-    }
-    setTimeout(pollYoutube, ytInterval);
-  }
-
-  setPlatformStatus('youtube', 'starting', 'polling');
-  pollYoutube();
-}
-
-// ═══════════════════════════════════════════
-// KICK ADAPTER
-// ═══════════════════════════════════════════
-if (C.kickEnabled && C.kickChannelId) {
-  const kickWsUrl = 'wss://ws-us2.pusher.com/app/eb1d5f283081a78b932c?protocol=7&client=js&version=7.6.0&flash=false';
-
-  function connectKick() {
-    const ws = new WebSocket(kickWsUrl);
-
-    ws.on('open', () => {
-      ws.send(JSON.stringify({
-        event: 'pusher:subscribe',
-        data: { channel: `chatrooms.${C.kickChannelId}.v2` },
-      }));
-      setPlatformStatus('kick', 'connected', `channel ${C.kickChannelId}`);
-    });
-
-    ws.on('message', (raw) => {
-      try {
-        const data = JSON.parse(raw);
-        if (data.event === 'App\\Events\\ChatMessageEvent') {
-          const payload = JSON.parse(data.data);
-          handleChatMessage('kick', payload.sender?.username || 'KickUser', payload.content || '');
-        }
-      } catch (e) {}
-    });
-
-    ws.on('close', () => {
-      setPlatformStatus('kick', 'reconnecting');
-      setTimeout(connectKick, 5000);
-    });
-
-    ws.on('error', (err) => setPlatformStatus('kick', 'error', err.message));
-  }
-
-  connectKick();
-}
-
-// ═══════════════════════════════════════════
-// FACEBOOK ADAPTER (Graph API polling)
-// ═══════════════════════════════════════════
-if (C.facebookEnabled && C.facebookPageToken) {
-  let fbAfterCursor = '';
-  let fbVideoId = C.facebookLiveVideoId;
-  let fbStarted = false;
-
-  async function findActiveFbLive() {
-    try {
-      const res = await fetch(
-        `https://graph.facebook.com/v19.0/me/live_videos?status=LIVE_NOW&access_token=${C.facebookPageToken}`
-      );
-      const data = await res.json();
-      if (data.data && data.data.length > 0) {
-        return data.data[0].id;
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  async function pollFacebook() {
-    try {
-      if (!fbVideoId) {
-        fbVideoId = await findActiveFbLive();
-        if (!fbVideoId) {
-          if (!fbStarted) setPlatformStatus('facebook', 'waiting', 'No active live video found');
-          setTimeout(pollFacebook, 15000);
-          return;
-        }
-      }
-
-      const params = new URLSearchParams({
-        access_token: C.facebookPageToken,
-        filter: 'stream',
-        order: 'chronological',
-        limit: '100',
-      });
-      if (fbAfterCursor) params.set('after', fbAfterCursor);
-
-      const res = await fetch(
-        `https://graph.facebook.com/v19.0/${fbVideoId}/comments?${params}`
-      );
-      const data = await res.json();
-
-      if (data.error) {
-        setPlatformStatus('facebook', 'error', data.error.message);
-        if (data.error.code === 100) fbVideoId = '';
-        setTimeout(pollFacebook, 15000);
-        return;
-      }
-
-      if (!fbStarted) {
-        setPlatformStatus('facebook', 'connected', `video ${fbVideoId}`);
-        fbStarted = true;
-      }
-
-      if (data.paging?.cursors?.after) {
-        fbAfterCursor = data.paging.cursors.after;
-      }
-
-      if (data.data) {
-        data.data.forEach((comment) => {
-          const message = comment.message || '';
-          const username = comment.from?.name || 'FacebookUser';
-          handleChatMessage('facebook', username, message);
-        });
-      }
-    } catch (err) {
-      setPlatformStatus('facebook', 'error', err.message);
-    }
-
-    setTimeout(pollFacebook, 8000);
-  }
-
-  setPlatformStatus('facebook', 'starting', 'polling');
-  pollFacebook();
-}
-
-// ═══════════════════════════════════════════
-// INSTAGRAM ADAPTER (via Facebook Graph API)
-// ═══════════════════════════════════════════
-if (C.instagramEnabled && C.instagramPageToken) {
-  let igMediaId = C.instagramLiveMediaId;
-  let igAfterCursor = '';
-  let igStarted = false;
-
-  async function findActiveIgLive() {
-    try {
-      const meRes = await fetch(
-        `https://graph.facebook.com/v19.0/me?fields=instagram_business_account&access_token=${C.instagramPageToken}`
-      );
-      const meData = await meRes.json();
-      const igUserId = meData.instagram_business_account?.id;
-      if (!igUserId) return null;
-
-      const liveRes = await fetch(
-        `https://graph.facebook.com/v19.0/${igUserId}/live_media?access_token=${C.instagramPageToken}`
-      );
-      const liveData = await liveRes.json();
-      if (liveData.data && liveData.data.length > 0) {
-        return liveData.data[0].id;
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  async function pollInstagram() {
-    try {
-      if (!igMediaId) {
-        igMediaId = await findActiveIgLive();
-        if (!igMediaId) {
-          if (!igStarted) setPlatformStatus('instagram', 'waiting', 'No active IG Live found');
-          setTimeout(pollInstagram, 20000);
-          return;
-        }
-      }
-
-      const params = new URLSearchParams({
-        access_token: C.instagramPageToken,
-        limit: '50',
-      });
-      if (igAfterCursor) params.set('after', igAfterCursor);
-
-      const res = await fetch(
-        `https://graph.facebook.com/v19.0/${igMediaId}/comments?${params}`
-      );
-      const data = await res.json();
-
-      if (data.error) {
-        setPlatformStatus('instagram', 'error', data.error.message);
-        if (data.error.code === 100) igMediaId = '';
-        setTimeout(pollInstagram, 20000);
-        return;
-      }
-
-      if (!igStarted) {
-        setPlatformStatus('instagram', 'connected', `media ${igMediaId}`);
-        igStarted = true;
-      }
-
-      if (data.paging?.cursors?.after) {
-        igAfterCursor = data.paging.cursors.after;
-      }
-
-      if (data.data) {
-        data.data.forEach((comment) => {
-          const message = comment.text || '';
-          const username = comment.username || 'IGUser';
-          handleChatMessage('instagram', username, message);
-        });
-      }
-    } catch (err) {
-      setPlatformStatus('instagram', 'error', err.message);
-    }
-
-    setTimeout(pollInstagram, 10000);
-  }
-
-  setPlatformStatus('instagram', 'starting', 'polling');
-  pollInstagram();
-}
+startChatReaders(process.env, {
+  onMessage: handleChatMessage,
+  onStatus: setPlatformStatus,
+});
 
 // ═══════════════════════════════════════════
 // RTMP RELAY HEALTH CHECK

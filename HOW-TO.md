@@ -194,18 +194,21 @@ The browser captures your camera and screen, composites them on a canvas, and se
 
 Open `http://your-server:8888/chat.html` in a separate browser window to see all platform chat in one place.
 
-- Platform icons show where each message came from
-- Filter buttons: ALL / TWITCH / YOUTUBE
-- Message count and command count tracked
-- Auto-scrolls, pauses when you scroll up manually
+- Every message shows the time it was sent, the platform it came from, and who sent it
+- Messages from all platforms are in one list, in the order they were sent
+- A button for each platform shows whether it's connected. Click it to see only that platform
+- The last 200 messages come back when you reload the page. They're cleared when the bridge restarts
+- Scrolls by itself, and stops while you scroll up to read
 
 ### How Chat Works
 
-1. **Twitch:** Connected via IRC (tmi.js) — real-time
-2. **YouTube:** Polled via Data API v3 every 5-10 seconds
-3. **Kick:** Connected via Pusher WebSocket — real-time
-4. **Facebook:** Polled via Graph API every 8 seconds
-5. **Instagram:** Polled via Graph API every 10 seconds
+| Platform | How it's read | What you need |
+|----------|---------------|---------------|
+| Twitch | Live connection | `TWITCH_CHANNEL`. No login needed to read chat |
+| YouTube | Checked about every 10 seconds | A YouTube Data API key and `YOUTUBE_CHANNEL`. Finds public streams by itself |
+| Kick | Live connection | `KICK_CHANNEL_ID`, your chatroom ID. Uses the Kick website's own connection, which isn't an official API, so Kick can break it without notice |
+| Facebook | Checked every 8 seconds | A Meta developer app and a Page access token. For streams on a Page, not a personal profile |
+| Instagram | Checked every 10 seconds | A professional account linked to a Facebook Page, a Meta developer app and that Page's access token |
 
 All messages are broadcast over WebSocket (port 9090) to all connected clients (overlay, dashboard, chat reader).
 
@@ -493,7 +496,8 @@ Base URL: `http://your-server:9091`
 1. Check bridge is running: `curl http://localhost:9091/health`
 2. Check platform connections: `curl http://localhost:9091/status`
 3. For YouTube: Verify `YOUTUBE_ENABLED=true` and API key is valid
-4. For Twitch: Verify OAuth token hasn't expired
+4. For Twitch: Verify OAuth token hasn't expired, or leave `TWITCH_BOT_USERNAME` empty to read chat without a login
+5. Open `chat.html`: a platform with a problem shows the reason under the buttons
 
 ### Docker `.env` changes not taking effect
 

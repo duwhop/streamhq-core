@@ -18,6 +18,8 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
 
+  <script src="chat-platforms.js"></script>
+
   <!-- CHAT BRIDGE CONNECTOR (state sync) -->
   <script>
     window.BRIDGE_CONFIG = {
@@ -32,7 +34,8 @@
       onStateSync: null,
       onTimerTick: null,
       onCommand: null,
-      onChatMessage: null,
+      onChat: null,
+      chat: [], // Last 50 messages. Kept here because they can arrive before the page is ready
       onRecordingStatus: null,
       onCountdown: null,
       onStatus: null,
@@ -58,8 +61,10 @@
               if (data.type === 'command' && this.onCommand) {
                 this.onCommand(data);
               }
-              if (data.type === 'chat_message' && this.onChatMessage) {
-                this.onChatMessage(data);
+              if (data.type === 'chat_history' || data.type === 'chat_message') {
+                const all = data.messages || [...this.chat, data];
+                this.chat = all.sort((a, b) => a.timestamp - b.timestamp).slice(-50);
+                if (this.onChat) this.onChat(this.chat);
               }
               if (data.type === 'recording_status' && this.onRecordingStatus) {
                 this.onRecordingStatus(data);
@@ -327,12 +332,8 @@
           setRecordingStart(data.startedAt);
         };
 
-        window.chatBridge.onChatMessage = (data) => {
-          setChatMessages(prev => {
-            const next = [...prev, { id: Date.now() + Math.random(), platform: data.platform, username: data.username, message: data.message, timestamp: data.timestamp || Date.now() }];
-            return next.slice(-50); // Keep last 50
-          });
-        };
+        window.chatBridge.onChat = setChatMessages;
+        setChatMessages(window.chatBridge.chat);
 
         window.chatBridge.onCountdown = (data) => {
           if (data.type === 'countdown_start') {
@@ -544,8 +545,6 @@
       );
 
       // ── Chat Feed Section ──
-      const PLATFORM_COLORS = { twitch:"#9146ff", youtube:"#ff4444", kick:"#53fc18", facebook:"#1877f2", instagram:"#e4405f", system:"#64748b" };
-      const PLATFORM_ICONS = { twitch:"\uD83D\uDFE3", youtube:"\uD83D\uDD34", kick:"\uD83D\uDFE2", facebook:"\uD83D\uDD35", instagram:"\uD83D\uDFE0" };
       const visibleChat = chatMessages.slice(-8);
       useEffect(() => { if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight; }, [chatMessages]);
       const chatSection = (
@@ -558,8 +557,9 @@
               <div style={{fontSize:9,color:"#252530",padding:"6px 0"}}>Waiting for chat messages...</div>
             ) : visibleChat.map(m => (
               <div key={m.id} style={{display:"flex",gap:6,padding:"3px 0",animation:"slideUp .2s ease",fontSize:10}}>
-                <span style={{flexShrink:0}}>{PLATFORM_ICONS[m.platform]||"\uD83D\uDCAC"}</span>
-                <span style={{fontWeight:700,color:PLATFORM_COLORS[m.platform]||"#94a3b8",flexShrink:0,maxWidth:80,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{m.username}</span>
+                <span style={{color:"#94a3b8",flexShrink:0,whiteSpace:"nowrap"}}>{chatTime(m.timestamp)}</span>
+                <span style={{color:chatPlatform(m.platform).color,flexShrink:0}}>{chatPlatform(m.platform).name}</span>
+                <span style={{fontWeight:700,color:chatPlatform(m.platform).color,flexShrink:0,maxWidth:80,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{m.username}</span>
                 <span style={{color:"#cbd5e1",wordBreak:"break-word"}}>{m.message}</span>
               </div>
             ))}

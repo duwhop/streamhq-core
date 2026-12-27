@@ -11,293 +11,243 @@
       color: #e2e8f0;
       font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
       height: 100vh;
+      height: 100dvh;
       display: flex;
       flex-direction: column;
     }
 
     .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 8px 16px;
       padding: 12px 16px;
       border-bottom: 1px solid #1e293b;
       background: #0c0c14;
       flex-shrink: 0;
     }
-    .header-left { display: flex; align-items: center; gap: 10px; }
-    .status-dot {
-      width: 8px; height: 8px; border-radius: 50%;
-      background: #334155;
-      transition: background 0.3s;
-    }
-    .status-dot.connected { background: #4ade80; box-shadow: 0 0 8px #4ade8055; }
-    .title { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; }
-    .platform-badges { display: flex; gap: 6px; }
-    .badge {
-      padding: 3px 8px; border-radius: 5px; font-size: 9px;
-      letter-spacing: 0.06em; border: 1px solid #1e293b;
-      color: #64748b;
-    }
-    .badge.active { border-color: var(--c); color: var(--c); background: color-mix(in srgb, var(--c), transparent 88%); }
-    .badge[data-platform="twitch"]  { --c: #9146ff; }
-    .badge[data-platform="youtube"] { --c: #ff0000; }
-    .badge[data-platform="kick"]    { --c: #53fc18; }
-    .badge[data-platform="facebook"]{ --c: #1877f2; }
-    .badge[data-platform="instagram"]{ --c: #e4405f; }
+    .title { font-size: 14px; font-weight: 700; }
+    .connection { font-size: 12px; color: #fbbf24; }
+    .connection.connected { color: #4ade80; }
 
     .filters {
-      display: flex; gap: 6px; padding: 8px 16px;
-      border-bottom: 1px solid #1e293b15;
+      display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px;
+      border-bottom: 1px solid #1e293b;
       flex-shrink: 0;
     }
-    .filter-btn {
-      padding: 4px 10px; border-radius: 5px; font-size: 9px;
-      font-family: inherit; cursor: pointer; letter-spacing: 0.06em;
-      border: 1px solid #1e293b; background: transparent; color: #64748b;
-      transition: all 0.15s;
+    .filter {
+      padding: 6px 10px; border-radius: 6px;
+      font-family: inherit; font-size: 12px; cursor: pointer; text-align: left;
+      border: 1px solid #1e293b; background: transparent; color: #cbd5e1;
     }
-    .filter-btn.active {
-      border-color: #00f0ff; color: #00f0ff;
-      background: rgba(0, 240, 255, 0.08);
-    }
+    .filter:hover { border-color: #475569; }
+    .filter[aria-pressed="true"] { border-color: var(--c); color: var(--c); background: color-mix(in srgb, var(--c), transparent 88%); }
+    .filter:focus-visible, .jump:focus-visible { outline: 2px solid #00f0ff; outline-offset: 2px; }
+    .filter .status { color: #94a3b8; }
+    .filter .status.connected { color: #4ade80; }
+    .filter .status.error { color: #f87171; }
 
-    .chat-container {
-      flex: 1; overflow-y: auto; padding: 8px 0;
-      scroll-behavior: smooth;
-    }
-    .chat-container::-webkit-scrollbar { width: 4px; }
-    .chat-container::-webkit-scrollbar-track { background: transparent; }
-    .chat-container::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
+    .problems { font-size: 12px; line-height: 1.5; color: #fca5a5; padding: 0 16px; flex-shrink: 0; }
+    .problems:not(:empty) { padding: 8px 16px; border-bottom: 1px solid #1e293b; }
+
+    .chat-area { flex: 1; min-height: 0; position: relative; }
+    .chat { height: 100%; overflow-y: auto; padding: 8px 0; scrollbar-width: thin; scrollbar-color: #334155 transparent; }
 
     .msg {
-      display: flex; align-items: flex-start; gap: 10px;
-      padding: 6px 16px;
-      animation: slideIn 0.2s ease;
-      transition: background 0.15s;
+      display: grid;
+      grid-template-columns: 72px 80px 150px minmax(0, 1fr);
+      gap: 12px; align-items: baseline;
+      padding: 5px 16px;
+      font-size: 13px; line-height: 1.5;
     }
-    .msg:hover { background: #ffffff04; }
+    .msg:hover { background: #ffffff08; }
+    .msg time { font-size: 12px; color: #94a3b8; white-space: nowrap; }
+    .msg .platform { font-size: 12px; color: var(--c); }
+    .msg .user { font-weight: 700; color: var(--c); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg .text { color: #e2e8f0; overflow-wrap: anywhere; }
+    .msg.command .text { color: #00f0ff; }
 
-    .msg-platform {
-      width: 20px; text-align: center; flex-shrink: 0;
-      font-size: 12px; padding-top: 2px;
+    @media (max-width: 640px) {
+      .msg { display: flex; flex-wrap: wrap; gap: 0 10px; }
+      .msg .text { flex-basis: 100%; }
     }
-    .msg-time {
-      font-size: 9px; color: #334155; flex-shrink: 0;
-      padding-top: 3px; min-width: 42px;
-    }
-    .msg-user {
-      font-size: 11px; font-weight: 700; flex-shrink: 0;
-      min-width: 80px; max-width: 120px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    }
-    .msg-user[data-platform="twitch"]   { color: #9146ff; }
-    .msg-user[data-platform="youtube"]  { color: #ff4444; }
-    .msg-user[data-platform="kick"]     { color: #53fc18; }
-    .msg-user[data-platform="facebook"] { color: #1877f2; }
-    .msg-user[data-platform="instagram"]{ color: #e4405f; }
-    .msg-user[data-platform="system"]   { color: #64748b; }
 
-    .msg-text {
-      font-size: 12px; color: #cbd5e1; line-height: 1.5;
-      word-break: break-word; flex: 1;
+    .empty {
+      height: 100%; padding: 16px;
+      display: flex; align-items: center; justify-content: center;
+      text-align: center; font-size: 13px; line-height: 1.6; color: #94a3b8;
     }
-    .msg-text.command { color: #00f0ff; }
-    .msg-text.system  { color: #64748b; font-style: italic; }
-
-    .empty-state {
-      flex: 1; display: flex; flex-direction: column;
-      align-items: center; justify-content: center;
-      color: #334155; gap: 8px;
+    .jump {
+      position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+      padding: 8px 14px; border-radius: 6px; border: 1px solid #00f0ff;
+      background: #0c0c14; color: #00f0ff; font: inherit; font-size: 12px; cursor: pointer;
     }
-    .empty-state .icon { font-size: 32px; opacity: 0.4; }
-    .empty-state .text { font-size: 11px; letter-spacing: 0.08em; }
-
-    .stats-bar {
-      display: flex; gap: 16px; padding: 8px 16px;
-      border-top: 1px solid #1e293b;
-      background: #0c0c14; flex-shrink: 0;
-      font-size: 9px; color: #475569; letter-spacing: 0.06em;
-    }
-    .stat-value { color: #94a3b8; font-weight: 700; }
-
-    @keyframes slideIn {
-      from { opacity: 0; transform: translateX(-4px); }
-      to { opacity: 1; transform: translateX(0); }
-    }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body>
   <div class="header">
-    <div class="header-left">
-      <div class="status-dot" id="statusDot"></div>
-      <span class="title">STREAM HQ CHAT</span>
-    </div>
-    <div class="platform-badges" id="badges"></div>
+    <h1 class="title">Stream HQ Chat</h1>
+    <span class="connection" id="connection" role="status">Connecting…</span>
   </div>
 
-  <div class="filters" id="filters">
-    <button class="filter-btn active" data-filter="all">ALL</button>
-    <button class="filter-btn" data-filter="twitch">TWITCH</button>
-    <button class="filter-btn" data-filter="youtube">YOUTUBE</button>
-    <button class="filter-btn" data-filter="kick">KICK</button>
+  <div class="filters" id="filters" role="group" aria-label="Show chat from"></div>
+  <div class="problems" id="problems" role="status"></div>
+
+  <div class="chat-area">
+    <div class="chat" id="chat" tabindex="0" aria-label="Chat messages"></div>
+    <button class="jump" id="jump" hidden></button>
   </div>
 
-  <div class="chat-container" id="chat"></div>
-
-  <div class="stats-bar">
-    <span>MESSAGES: <span class="stat-value" id="msgCount">0</span></span>
-    <span>COMMANDS: <span class="stat-value" id="cmdCount">0</span></span>
-    <span>VIEWERS: <span class="stat-value" id="viewerCount">—</span></span>
-    <span id="connectionStatus" style="margin-left:auto">DISCONNECTED</span>
-  </div>
-
+  <script src="chat-platforms.js"></script>
   <script>
-    const PLATFORM_ICONS = {
-      twitch: '🟣', youtube: '🔴', kick: '🟢',
-      facebook: '🔵', instagram: '🟠', system: '⚙️', api: '🔧',
+    const MAX_MESSAGES = 500;
+    const STATUS_TEXT = {
+      connected: 'connected', waiting: 'not live', starting: 'connecting',
+      reconnecting: 'reconnecting', disconnected: 'disconnected', error: 'problem',
     };
 
-    let ws = null;
-    let messages = [];
-    let activeFilter = 'all';
-    let autoScroll = true;
-    let msgCount = 0;
-    let cmdCount = 0;
-    const MAX_MESSAGES = 500;
+    let messages = [];     // In the order they were sent
+    let platforms = {};    // Connection status of each platform that is turned on
+    let filter = 'all';
+    let following = true;  // False while you are scrolled up reading
+    let unread = 0;
 
     const chatEl = document.getElementById('chat');
-    const statusDot = document.getElementById('statusDot');
-    const connStatus = document.getElementById('connectionStatus');
+    const filtersEl = document.getElementById('filters');
+    const problemsEl = document.getElementById('problems');
+    const connectionEl = document.getElementById('connection');
+    const jumpEl = document.getElementById('jump');
 
-    // Detect WS URL — chat bridge is on port 9090
-    const wsHost = location.hostname;
-    const wsUrl = `ws://${wsHost}:9090`;
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
 
-    // Auto-scroll detection
+    // ── Messages ──
+    const isShown = (m) => filter === 'all' || m.platform === filter;
+
+    function messageRow(m) {
+      const { name, color } = chatPlatform(m.platform);
+      const row = el('div', m.message.startsWith('!') ? 'msg command' : 'msg');
+      row.style.setProperty('--c', color);
+      row.dataset.timestamp = m.timestamp;
+      const time = el('time', '', chatTime(m.timestamp));
+      time.dateTime = new Date(m.timestamp).toISOString();
+      time.title = new Date(m.timestamp).toLocaleString();
+      const user = el('span', 'user', m.username);
+      user.title = m.username;
+      row.append(time, el('span', 'platform', name), user, el('span', 'text', m.message));
+      return row;
+    }
+
+    function renderAll() {
+      const shown = messages.filter(isShown);
+      if (shown.length) {
+        chatEl.replaceChildren(...shown.map(messageRow));
+      } else {
+        chatEl.replaceChildren(el('div', 'empty', filter === 'all'
+          ? 'No messages yet. Chat from every connected platform appears here.'
+          : `No messages from ${chatPlatform(filter).name} yet.`));
+      }
+      scrollToEnd();
+    }
+
+    function addMessage(m) {
+      let at = messages.length;
+      while (at > 0 && messages[at - 1].timestamp > m.timestamp) at--;
+      messages.splice(at, 0, m);
+
+      if (isShown(m)) {
+        chatEl.querySelector('.empty')?.remove();
+        // Platforms deliver at different speeds, so a late message goes in its place
+        let next = null;
+        for (let row = chatEl.lastElementChild; row && Number(row.dataset.timestamp) > m.timestamp; row = row.previousElementSibling) next = row;
+        chatEl.insertBefore(messageRow(m), next);
+        if (chatEl.childElementCount > MAX_MESSAGES) chatEl.firstElementChild.remove();
+        if (following) scrollToEnd();
+        else { unread++; updateJump(); }
+      }
+      if (messages.length > MAX_MESSAGES) messages.shift();
+    }
+
+    // ── Scrolling ──
+    function scrollToEnd() {
+      chatEl.scrollTop = chatEl.scrollHeight;
+      following = true;
+      unread = 0;
+      updateJump();
+    }
+    function updateJump() {
+      jumpEl.hidden = following;
+      jumpEl.textContent = unread ? `${unread} new ${unread === 1 ? 'message' : 'messages'} ↓` : 'Back to latest ↓';
+    }
     chatEl.addEventListener('scroll', () => {
-      const { scrollTop, scrollHeight, clientHeight } = chatEl;
-      autoScroll = scrollHeight - scrollTop - clientHeight < 60;
+      following = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 60;
+      if (following) unread = 0;
+      updateJump();
     });
+    jumpEl.addEventListener('click', scrollToEnd);
 
-    // Filter buttons
-    document.getElementById('filters').addEventListener('click', (e) => {
-      const btn = e.target.closest('.filter-btn');
-      if (!btn) return;
-      document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      activeFilter = btn.dataset.filter;
-      renderMessages();
-    });
-
-    function connect() {
-      ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => {
-        statusDot.classList.add('connected');
-        connStatus.textContent = 'CONNECTED';
-        connStatus.style.color = '#4ade80';
-        addSystemMessage('Connected to chat bridge');
+    // ── Platform filters and status ──
+    function renderFilters() {
+      const button = (id, name, color) => {
+        const b = el('button', 'filter', name);
+        b.dataset.filter = id;
+        b.style.setProperty('--c', color);
+        b.setAttribute('aria-pressed', String(filter === id));
+        return b;
       };
+      const focused = document.activeElement?.dataset?.filter;
+      filtersEl.replaceChildren(button('all', 'All', '#00f0ff'), ...Object.entries(CHAT_PLATFORMS).map(([id, { name, color }]) => {
+        const b = button(id, name, color);
+        const status = platforms[id]?.status;
+        b.append(' ', el('span', `status ${status || ''}`, status ? STATUS_TEXT[status] || status : 'off'));
+        if (platforms[id]?.detail) b.title = platforms[id].detail;
+        return b;
+      }));
+      if (focused) filtersEl.querySelector(`[data-filter="${focused}"]`)?.focus();
 
+      problemsEl.replaceChildren(...Object.entries(platforms)
+        .filter(([, p]) => p.status === 'error')
+        .map(([id, p]) => el('div', '', `${chatPlatform(id).name}: ${p.detail || 'connection failed'}`)));
+    }
+    filtersEl.addEventListener('click', (e) => {
+      const b = e.target.closest('.filter');
+      if (!b) return;
+      filter = b.dataset.filter;
+      renderFilters();
+      renderAll();
+    });
+
+    // ── Connection ──
+    function connect() {
+      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+      ws.onopen = () => {
+        connectionEl.textContent = 'Connected';
+        connectionEl.classList.add('connected');
+      };
       ws.onclose = () => {
-        statusDot.classList.remove('connected');
-        connStatus.textContent = 'RECONNECTING...';
-        connStatus.style.color = '#f59e0b';
+        connectionEl.textContent = 'Reconnecting…';
+        connectionEl.classList.remove('connected');
         setTimeout(connect, 3000);
       };
-
-      ws.onerror = () => ws.close();
-
       ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-
-          if (data.type === 'chat_message') {
-            msgCount++;
-            document.getElementById('msgCount').textContent = msgCount;
-            const isCmd = data.message.startsWith('!');
-            if (isCmd) {
-              cmdCount++;
-              document.getElementById('cmdCount').textContent = cmdCount;
-            }
-            addMessage(data.platform, data.username, data.message, data.timestamp, isCmd);
-          }
-
-          if (data.type === 'command') {
-            // Already handled via chat_message, but update count
-          }
-
-          if (data.type === 'state_sync' && data.platforms) {
-            updateBadges(data.platforms);
-          }
-
-          if (data.type === 'system') {
-            addSystemMessage(data.message);
-          }
-        } catch (e) {}
+        const data = JSON.parse(event.data);
+        if (data.platforms) {
+          platforms = data.platforms;
+          renderFilters();
+        }
+        if (data.type === 'chat_history') {
+          messages = data.messages;
+          renderAll();
+        }
+        if (data.type === 'chat_message') addMessage(data);
       };
     }
 
-    function addMessage(platform, username, text, timestamp, isCommand) {
-      messages.push({ platform, username, text, timestamp: timestamp || Date.now(), isCommand });
-      if (messages.length > MAX_MESSAGES) messages.shift();
-      renderMessages();
-    }
-
-    function addSystemMessage(text) {
-      messages.push({ platform: 'system', username: 'system', text, timestamp: Date.now(), isCommand: false });
-      if (messages.length > MAX_MESSAGES) messages.shift();
-      renderMessages();
-    }
-
-    function renderMessages() {
-      const filtered = activeFilter === 'all'
-        ? messages
-        : messages.filter(m => m.platform === activeFilter || m.platform === 'system');
-
-      if (filtered.length === 0) {
-        chatEl.innerHTML = `
-          <div class="empty-state">
-            <div class="icon">💬</div>
-            <div class="text">WAITING FOR CHAT MESSAGES...</div>
-            <div class="text" style="color:#252530">Messages from all platforms appear here</div>
-          </div>`;
-        return;
-      }
-
-      chatEl.innerHTML = filtered.map(m => {
-        const time = new Date(m.timestamp);
-        const timeStr = time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        const icon = PLATFORM_ICONS[m.platform] || '💬';
-        const textClass = m.platform === 'system' ? 'system' : (m.isCommand ? 'command' : '');
-
-        return `<div class="msg" data-platform="${m.platform}">
-          <span class="msg-platform">${icon}</span>
-          <span class="msg-time">${timeStr}</span>
-          <span class="msg-user" data-platform="${m.platform}">${m.username}</span>
-          <span class="msg-text ${textClass}">${escapeHtml(m.text)}</span>
-        </div>`;
-      }).join('');
-
-      if (autoScroll) {
-        chatEl.scrollTop = chatEl.scrollHeight;
-      }
-    }
-
-    function updateBadges(platforms) {
-      const badgesEl = document.getElementById('badges');
-      badgesEl.innerHTML = Object.entries(platforms).map(([name, info]) => {
-        const isActive = info.status === 'connected' || info.status === 'polling';
-        return `<span class="badge ${isActive ? 'active' : ''}" data-platform="${name}">${name.toUpperCase()}</span>`;
-      }).join('');
-    }
-
-    function escapeHtml(text) {
-      const div = document.createElement('div');
-      div.textContent = text;
-      return div.innerHTML;
-    }
-
+    renderFilters();
+    renderAll();
     connect();
   </script>
 </body>

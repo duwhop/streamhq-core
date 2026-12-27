@@ -37,14 +37,18 @@
     .chat-bubble.exiting {
       animation: bubbleOut 0.4s ease forwards;
     }
-    .bubble-icon {
-      font-size: 12px;
+    .bubble-time, .bubble-platform {
+      font-size: 10px;
+      line-height: 17px;
       flex-shrink: 0;
-      padding-top: 1px;
+      white-space: nowrap;
     }
+    .bubble-time { color: #94a3b8; }
+    .bubble-platform { color: var(--platform-color); }
     .bubble-user {
       font-size: 11px;
       font-weight: 700;
+      line-height: 17px;
       color: var(--platform-color);
       flex-shrink: 0;
       max-width: 100px;
@@ -71,16 +75,8 @@
 <body>
   <div id="chat-container"></div>
 
+  <script src="chat-platforms.js"></script>
   <script>
-    const PLATFORM_ICONS = {
-      twitch: '\uD83D\uDFE3', youtube: '\uD83D\uDD34', kick: '\uD83D\uDFE2',
-      facebook: '\uD83D\uDD35', instagram: '\uD83D\uDFE0', system: '\u2699\uFE0F',
-    };
-    const PLATFORM_COLORS = {
-      twitch: '#9146ff', youtube: '#ff4444', kick: '#53fc18',
-      facebook: '#1877f2', instagram: '#e4405f', system: '#64748b',
-    };
-
     const params = new URLSearchParams(location.search);
     const MAX_VISIBLE = parseInt(params.get('max')) || 6;
     const MSG_DURATION = parseInt(params.get('duration')) || 8000; // ms before fade
@@ -99,17 +95,17 @@
 
     const messages = [];
 
-    function addMessage(platform, username, text) {
+    function addMessage(platform, username, text, timestamp) {
       const id = Date.now() + Math.random();
-      const color = PLATFORM_COLORS[platform] || '#94a3b8';
-      const icon = PLATFORM_ICONS[platform] || '\uD83D\uDCAC';
+      const { name, color } = chatPlatform(platform);
 
       const bubble = document.createElement('div');
       bubble.className = 'chat-bubble';
       bubble.style.setProperty('--platform-color', color);
       bubble.dataset.id = id;
       bubble.innerHTML = `
-        <span class="bubble-icon">${icon}</span>
+        <span class="bubble-time">${chatTime(timestamp)}</span>
+        <span class="bubble-platform">${escapeHtml(name)}</span>
         <span class="bubble-user">${escapeHtml(username)}</span>
         <span class="bubble-text">${escapeHtml(text)}</span>
       `;
@@ -130,13 +126,10 @@
     function removeBubble(id) {
       const idx = messages.findIndex(m => m.id === id);
       if (idx === -1) return;
-      const msg = messages[idx];
+      const [msg] = messages.splice(idx, 1);
       clearTimeout(msg.timer);
       msg.el.classList.add('exiting');
-      setTimeout(() => {
-        msg.el.remove();
-        messages.splice(messages.indexOf(msg), 1);
-      }, 400);
+      setTimeout(() => msg.el.remove(), 400);
     }
 
     function escapeHtml(text) {
@@ -146,8 +139,7 @@
     }
 
     // WebSocket connection to chat bridge
-    const wsHost = location.hostname;
-    const wsUrl = `ws://${wsHost}:9090`;
+    const wsUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
     let ws = null;
 
     function connect() {
@@ -158,8 +150,8 @@
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          if (data.type === 'chat_message') {
-            addMessage(data.platform, data.username, data.message);
+          if (data.type === 'chat_message' && !data.old) {
+            addMessage(data.platform, data.username, data.message, data.timestamp);
           }
         } catch (e) {}
       };
