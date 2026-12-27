@@ -120,7 +120,7 @@ OBS ──RTMP──► Relay ──push──► Twitch, YouTube, Kick, etc.
 
 | Service | Port | Purpose |
 |---------|------|---------|
-| RTMP Relay | 1935 (RTMP), 8080 (stats) | Receives your stream and pushes to all platforms |
+| RTMP Relay | 1935 (RTMP), 8090 (stats, server only) | Receives your stream and pushes to all platforms |
 | Chat Bridge | 9090 (WebSocket), 9091 (REST) | Aggregates chat, manages overlay state, analytics, recording |
 | Overlay Server | 8888 (HTTP) | Serves all HTML pages (overlay, dashboard, studio, etc.) |
 
@@ -555,7 +555,7 @@ Base URL: `http://your-server:9091`
 ### Stream not reaching platforms
 
 1. Check relay is running: `docker compose ps`
-2. Check relay stats: `curl http://localhost:8080/stat`
+2. Check relay stats, on the server itself: `curl http://localhost:8090/stat`. The output includes your stream keys, so don't share it or make this page public
 3. Verify stream keys in `relay/nginx.conf`
 4. Check relay logs: `docker compose logs rtmp-relay`
 

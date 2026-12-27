@@ -41,10 +41,11 @@ http {
     server {
         listen 8080;
 
+        # Lists every push target, including its stream key.
+        # Keep it private: no public port, no proxy, no CORS header.
         location /stat {
             rtmp_stat all;
             rtmp_stat_stylesheet stat.xsl;
-            add_header Access-Control-Allow-Origin *;
         }
 
         location /stat.xsl {
