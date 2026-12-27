@@ -106,13 +106,14 @@ test('does not flip or drop a pick while a stream is missing from some checks', 
   assert.deepEqual([activeName(), names.active().picked], ['Second', 'b']);
 });
 
-test('tells listeners when only the pick changes', () => {
+test('tells listeners when only the pick or the list changes', () => {
   two();
   const heard = [];
   names.onChange(({ picked }) => heard.push(picked));
   names.pick('a');
   names.pick('');
-  assert.deepEqual(heard, ['a', '']);
+  names.setList([...names.list(), { name: 'Third' }]);
+  assert.deepEqual(heard, ['a', '', '']);
 });
 
 test('tells listeners once per change', () => {

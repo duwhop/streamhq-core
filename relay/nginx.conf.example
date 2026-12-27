@@ -1,4 +1,6 @@
-worker_processes auto;
+# Keep this at 1: each worker only reports its own streams, so with more
+# the chat bridge often can't see that you are live
+worker_processes 1;
 error_log /var/log/nginx/error.log warn;
 
 events {

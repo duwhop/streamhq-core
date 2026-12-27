@@ -156,15 +156,20 @@ function createStreamerNames(env, { now = Date.now } = {}) {
     return { entry: byId(saved.lastId) || list()[0], source: 'last', picked: '' };
   }
 
-  const snapshot = ({ entry, picked }) => JSON.stringify([entry, picked]);
+  const snapshot = ({ entry, picked }) => JSON.stringify([entry.id, picked, list()]);
+  const describe = ({ entry, source }) => `${entry.name || 'an unnamed channel'} (${source})`;
   let announced = snapshot(active());
+  let described = '';
 
   function changed() {
     const current = active();
     const text = snapshot(current);
     if (text === announced) return;
     announced = text;
-    console.log(`[Names] Streaming as ${current.entry.name || 'an unnamed channel'} (${current.source})`);
+    if (describe(current) !== described) {
+      described = describe(current);
+      console.log(`[Names] Streaming as ${described}`);
+    }
     for (const listener of listeners) {
       try { listener(current); } catch (e) { console.error('[Names] Listener error:', e.message); }
     }
@@ -262,6 +267,7 @@ function createStreamerNames(env, { now = Date.now } = {}) {
     active,
     /** What the last check saw being streamed, or null: { app, forMs }. */
     publisher: () => (publisher?.seenAt === lastTickAt ? publisher : null),
+    /** Calls the listener with active()'s result when the active name, the pick or the list changes. */
     onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
     tick, setList, pick, status, handleRoute,
   };
