@@ -204,11 +204,17 @@ Open `http://your-server:8888/chat.html` in a separate browser window to see all
 
 | Platform | How it's read | What you need |
 |----------|---------------|---------------|
-| Twitch | Live connection | `TWITCH_CHANNEL`. No login needed to read chat |
-| YouTube | Checked about every 10 seconds | A YouTube Data API key and `YOUTUBE_CHANNEL`. Finds public streams by itself |
+| Twitch | Live connection | `TWITCH_CHANNEL`. No login needed to read chat. |
+| YouTube | Checked about every 10 seconds | A YouTube Data API key and `YOUTUBE_CHANNEL`. Finds public streams by itself. |
 | Kick | Live connection | `KICK_CHANNEL_ID`, your chatroom ID. Uses the Kick website's own connection, which isn't an official API, so Kick can break it without notice |
 | Facebook | Checked every 8 seconds | A Meta developer app and a Page access token. For streams on a Page, not a personal profile |
 | Instagram | Checked every 10 seconds | A professional account linked to a Facebook Page, a Meta developer app and that Page's access token |
+
+#### Streaming under several names
+
+The chat follows the name you're streaming as, on every platform. The **Streaming as** menu on the chat page shows that name. Pick another one there before a stream starts, or if the wrong one shows.
+
+Facebook and Instagram need their own token for each name. Add the name to the setting, in capitals and with `_` for spaces and symbols, for example `FACEBOOK_PAGE_ACCESS_TOKEN_MYNAME`. Without one, that platform stays off for that name.
 
 All messages are broadcast over WebSocket (port 9090) to all connected clients (overlay, dashboard, chat reader).
 
@@ -518,8 +524,8 @@ docker compose up -d --force-recreate chat-bridge
 
 ### YouTube API quota exceeded
 
-YouTube Data API v3 has a daily quota (10,000 units). Each `liveChat/messages` call costs 5 units. For a 4-hour stream polling every 10 seconds, that's ~7,200 units. Solutions:
-- Increase polling interval in the YouTube adapter
+YouTube Data API v3 has a daily quota of 10,000 units per key. Looking for live streams uses about 2,000 a day, and reading chat uses about 1,800 an hour while you're live, so there's room for about 4 hours. If chat stops with a quota error, it starts again when the quota resets. For longer streams:
+- Increase the 10-second wait for YouTube in `chat-bridge/live-chat.js`
 - Apply for higher quota in Google Cloud Console
 
 ### Overlay not connecting

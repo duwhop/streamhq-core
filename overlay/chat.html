@@ -25,6 +25,11 @@
       flex-shrink: 0;
     }
     .title { font-size: 14px; font-weight: 700; }
+    .names { font-size: 12px; color: #94a3b8; margin-left: auto; }
+    .names select {
+      margin-left: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b;
+      background: #0a0a10; color: #e2e8f0; font: inherit;
+    }
     .connection { font-size: 12px; color: #fbbf24; }
     .connection.connected { color: #4ade80; }
 
@@ -40,7 +45,7 @@
     }
     .filter:hover { border-color: #475569; }
     .filter[aria-pressed="true"] { border-color: var(--c); color: var(--c); background: color-mix(in srgb, var(--c), transparent 88%); }
-    .filter:focus-visible, .jump:focus-visible { outline: 2px solid #00f0ff; outline-offset: 2px; }
+    .filter:focus-visible, .jump:focus-visible, .names select:focus-visible { outline: 2px solid #00f0ff; outline-offset: 2px; }
     .filter .status { color: #94a3b8; }
     .filter .status.connected { color: #4ade80; }
     .filter .status.error { color: #f87171; }
@@ -86,6 +91,7 @@
 <body>
   <div class="header">
     <h1 class="title">Stream HQ Chat</h1>
+    <label class="names" id="names" hidden>Streaming as <select id="name"></select></label>
     <span class="connection" id="connection" role="status">Connecting…</span>
   </div>
 
@@ -116,6 +122,8 @@
     const problemsEl = document.getElementById('problems');
     const connectionEl = document.getElementById('connection');
     const jumpEl = document.getElementById('jump');
+    const nameEl = document.getElementById('name');
+    let ws = null;
 
     function el(tag, className, text) {
       const node = document.createElement(tag);
@@ -220,9 +228,22 @@
       renderAll();
     });
 
+    // ── Whose chat to show ──
+    let canPick = false;
+    function renderNames({ names = [], active, picked }) {
+      document.getElementById('names').hidden = names.length < 2;
+      const current = names.find(n => n.id === active)?.name || '';
+      nameEl.replaceChildren(new Option(`${current} (automatic)`, ''), ...names.map(n => new Option(n.name, n.id)));
+      nameEl.value = picked;
+      nameEl.disabled = !canPick;
+    }
+    nameEl.addEventListener('change', () => {
+      ws.send(JSON.stringify({ type: 'state_update', action: 'pick_chat_name', payload: { id: nameEl.value } }));
+    });
+
     // ── Connection ──
     function connect() {
-      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
       ws.onopen = () => {
         connectionEl.textContent = 'Connected';
         connectionEl.classList.add('connected');
@@ -241,6 +262,8 @@
         if (data.type === 'chat_history') {
           messages = data.messages;
           renderAll();
+          if ('canPick' in data) canPick = data.canPick; // Signed-out viewers can only watch
+          renderNames(data);
         }
         if (data.type === 'chat_message') addMessage(data);
       };

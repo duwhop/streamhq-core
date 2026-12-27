@@ -1,13 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('node:events');
-const { createFeed, startChatReaders } = require('../live-chat');
+const { createFeed, startChatReaders, createLiveChat } = require('../live-chat');
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
 
 // Runs the readers against stand-in platform answers, matched by URL
-async function run(env, answer, Socket) {
+async function run(env, answer, Socket, Twitch) {
   const messages = [];
   const statuses = {};
   const urls = [];
@@ -20,6 +20,7 @@ async function run(env, answer, Socket) {
       return { status: body.error ? 400 : 200, json: async () => body };
     },
     Socket,
+    Twitch,
   });
   await settle();
   return { messages, statuses, urls, readers };
@@ -166,4 +167,86 @@ test('platforms that are off stay quiet, and one missing its key says so', async
   assert.deepStrictEqual(Object.keys(statuses), ['facebook']);
   assert.match(statuses.facebook.detail, /FACEBOOK_PAGE_ACCESS_TOKEN/);
   assert.strictEqual(urls.length, 0);
+});
+
+class FakeTwitch extends EventEmitter {
+  constructor(options) { super(); this.options = options; this.open = false; FakeTwitch.all.push(this); }
+  async connect() { this.open = true; this.emit('connected'); }
+  async disconnect() { this.open = false; this.emit('disconnected'); }
+  say(username, message, id) { this.emit('message', '#x', { username, id, 'tmi-sent-ts': '1767225600000' }, message, false); }
+}
+FakeTwitch.all = [];
+
+test('Twitch reads without a login and shows when each message was sent', async () => {
+  const { messages, statuses, readers } = await run({ TWITCH_ENABLED: 'true', TWITCH_CHANNEL: 'ket' }, () => ({}), undefined, FakeTwitch);
+  const client = FakeTwitch.all.at(-1);
+  client.say('nia', 'hi', 't1');
+  readers.stop();
+  client.say('nia', 'too late', 't2');
+  assert.strictEqual(client.options.identity, undefined);
+  assert.deepStrictEqual(statuses.twitch, { status: 'connected', detail: '#ket' });
+  assert.deepStrictEqual(messages, [{ platform: 'twitch', username: 'nia', text: 'hi', id: 't1', sentAt: 1767225600000 }]);
+});
+
+// A stand-in for streamer-names.js with two names
+function fakeNames() {
+  const list = [
+    { id: 'a', name: 'Alpha One', twitch: 'alpha', youtube: '@alpha' },
+    { id: 'b', name: 'Beta', twitch: 'beta', youtube: '' },
+  ];
+  let active = 'a';
+  let picked = '';
+  let changed = () => {};
+  return {
+    list: () => list,
+    active: () => ({ entry: list.find(e => e.id === active), picked }),
+    onChange: (fn) => { changed = fn; },
+    set: (id, pick = '') => { active = id; picked = pick; changed(); },
+  };
+}
+
+test('the chat follows the active name on every platform', async () => {
+  FakeTwitch.all = [];
+  const names = fakeNames();
+  const requests = [];
+  const switches = [];
+  const chat = createLiveChat({
+    TWITCH_ENABLED: 'true', YOUTUBE_ENABLED: 'true', YOUTUBE_API_KEY: 'k', KICK_ENABLED: 'true',
+    FACEBOOK_ENABLED: 'true', FACEBOOK_PAGE_ACCESS_TOKEN: 'plain', FACEBOOK_PAGE_ACCESS_TOKEN_ALPHA_ONE: 'alpha-token',
+  }, {
+    names,
+    Twitch: FakeTwitch,
+    Socket: FakeSocket,
+    fetch: async (url) => { requests.push(url); return { status: 200, json: async () => ({ items: [], data: [] }) }; },
+    onMessage: (platform, username, message, meta) => chat.add({ platform, username, message, ...meta }),
+    onStatus: () => {},
+    onSwitch: (settings) => switches.push(settings.TWITCH_CHANNEL),
+  });
+  chat.start();
+  await settle();
+  const alpha = FakeTwitch.all[0];
+  alpha.say('viewer', 'hello alpha', '1');
+  assert.ok(requests.some(u => u.includes('forHandle=%40alpha')));
+  assert.ok(requests.some(u => u.includes('access_token=alpha-token')));
+  assert.ok(!requests.some(u => u.includes('access_token=plain')), 'a token without a name is not used for a named one');
+
+  requests.length = 0;
+  names.set('b');
+  await settle();
+  const beta = FakeTwitch.all[1];
+  assert.strictEqual(alpha.open, false);
+  assert.deepStrictEqual(beta.options.channels, ['beta']);
+  assert.strictEqual(requests.length, 0, 'Beta has no YouTube or Facebook, so neither is read');
+  alpha.say('viewer', 'late message', '2');
+  beta.say('viewer', 'hello beta', '3');
+  assert.deepStrictEqual(chat.snapshot().messages.map(m => m.message), ['hello beta']);
+
+  names.set('b', 'b'); // Picking the name that is already active keeps the connection
+  assert.strictEqual(FakeTwitch.all.length, 2);
+  assert.strictEqual(chat.snapshot().picked, 'b');
+
+  names.set('a');
+  assert.deepStrictEqual(chat.snapshot().messages.map(m => m.message), ['hello alpha']);
+  assert.deepStrictEqual(switches, ['alpha', 'beta', 'alpha']);
+  names.set('b'); // Stops Alpha's timers
 });

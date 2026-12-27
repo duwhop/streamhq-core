@@ -26,7 +26,6 @@
 
 const http = require('http');
 const WebSocket = require('ws');
-const tmi = require('tmi.js');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -503,8 +502,18 @@ function changePreset(preset) {
 // ═══════════════════════════════════════════
 const wss = new WebSocket.Server({ port: C.wsPort });
 const overlayClients = new Set();
-const { createFeed, startChatReaders } = require('./live-chat');
-const chatFeed = createFeed();
+const { createLiveChat } = require('./live-chat');
+const liveChat = createLiveChat(process.env, {
+  names,
+  onMessage: handleChatMessage,
+  onStatus: setPlatformStatus,
+  onSwitch(settings) {
+    C.twitchChannel = settings.TWITCH_CHANNEL || ''; // Viewer counts follow it too
+    state.platforms = {};
+    sendToOverlay({ type: 'platform_status', platforms: state.platforms });
+  },
+  onUpdate: () => sendToOverlay(liveChat.snapshot()),
+});
 
 function broadcastState(extra = {}) {
   sendToOverlay({
@@ -527,7 +536,7 @@ wss.on('connection', (ws) => {
     uptime: Date.now() - state.startTime,
   }));
 
-  ws.send(JSON.stringify({ type: 'chat_history', messages: chatFeed.history() }));
+  ws.send(JSON.stringify({ ...liveChat.snapshot(), canPick: true }));
 
   ws.send(JSON.stringify({
     type: 'system',
@@ -568,6 +577,11 @@ function handleStateUpdate(msg, senderWs) {
   const { action, payload } = msg;
 
   switch (action) {
+    // ── Chat ──
+    case 'pick_chat_name': // Empty follows the stream
+      names.pick(payload.id);
+      break;
+
     // ── Timer actions ──
     case 'timer_start':
       startTimer();
@@ -689,8 +703,8 @@ const COMMANDS = [
 ];
 
 // id and sentAt come from the platform. Without them the message counts as new.
-function handleChatMessage(platform, username, message, { id, sentAt } = {}) {
-  const entry = chatFeed.add({ platform, username, message, id, sentAt });
+function handleChatMessage(platform, username, message, { id, sentAt, name } = {}) {
+  const entry = liveChat.add({ platform, username, message, id, sentAt, name });
   if (!entry) return;
   const trimmed = entry.message;
 
@@ -766,42 +780,9 @@ function handleChatMessage(platform, username, message, { id, sentAt } = {}) {
 }
 
 // ═══════════════════════════════════════════
-// TWITCH ADAPTER
+// PLATFORM CHATS (see live-chat.js)
 // ═══════════════════════════════════════════
-if (C.twitchEnabled) {
-  const client = new tmi.Client({
-    options: { debug: false },
-    identity: C.twitchBotUsername ? {
-      username: C.twitchBotUsername,
-      password: C.twitchOAuth,
-    } : undefined,
-    channels: [C.twitchChannel],
-  });
-
-  client.connect()
-    .then(() => setPlatformStatus('twitch', 'connected', `#${C.twitchChannel}`))
-    .catch((err) => setPlatformStatus('twitch', 'error', err.message));
-
-  client.on('message', (channel, tags, message, self) => {
-    if (self) return;
-    handleChatMessage('twitch', tags['display-name'] || tags.username, message, {
-      id: tags.id,
-      sentAt: Number(tags['tmi-sent-ts']) || undefined,
-    });
-  });
-
-  client.on('connected', () => setPlatformStatus('twitch', 'connected', `#${C.twitchChannel}`));
-  client.on('disconnected', () => setPlatformStatus('twitch', 'disconnected'));
-  global._twitchClient = client;
-}
-
-// ═══════════════════════════════════════════
-// YOUTUBE, KICK, FACEBOOK, INSTAGRAM (see live-chat.js)
-// ═══════════════════════════════════════════
-startChatReaders(process.env, {
-  onMessage: handleChatMessage,
-  onStatus: setPlatformStatus,
-});
+liveChat.start();
 
 // ═══════════════════════════════════════════
 // RTMP RELAY HEALTH CHECK
@@ -1955,9 +1936,7 @@ apiServer.listen(C.apiPort);
 // CHAT RESPONSE BROADCAST
 // ═══════════════════════════════════════════
 function broadcastToChat(platform, message) {
-  if (platform === 'twitch' && global._twitchClient && C.twitchChannel) {
-    global._twitchClient.say(C.twitchChannel, message).catch(() => {});
-  }
+  liveChat.say(platform, message);
 }
 
 // ═══════════════════════════════════════════

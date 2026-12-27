@@ -1,12 +1,13 @@
 // ═══════════════════════════════════════════════════════════
 // LIVE CHAT
 // ═══════════════════════════════════════════════════════════
-// Reads chat from YouTube, Kick, Facebook and Instagram, and keeps one
-// recent feed for every platform. Twitch is connected in chat-bot-bridge.js
-// and uses the same feed.
+// Reads chat from every platform into one recent feed. When you stream under
+// several names, it follows the one you're streaming as.
 // ═══════════════════════════════════════════════════════════
 
 const crypto = require('crypto');
+const fs = require('fs');
+const tmi = require('tmi.js');
 const WebSocket = require('ws');
 
 const HISTORY_SIZE = 200;
@@ -26,10 +27,10 @@ function createFeed({ now = Date.now, size = HISTORY_SIZE } = {}) {
   let counter = 0;
 
   return {
-    history: () => history.slice(),
+    history: (name = '') => history.filter(m => m.name === name),
 
     // Returns the stored message, or null for an empty message or a repeat
-    add({ platform, username, message, id, sentAt }) {
+    add({ name = '', platform, username, message, id, sentAt }) {
       const text = String(message ?? '').trim();
       if (!text) return null;
 
@@ -42,6 +43,7 @@ function createFeed({ now = Date.now, size = HISTORY_SIZE } = {}) {
       const parsed = typeof sentAt === 'number' ? sentAt : Date.parse(sentAt);
       const entry = {
         id: key,
+        name, // The name you were streaming as
         platform,
         username: String(username || 'Unknown'),
         message: text,
@@ -64,10 +66,15 @@ function createFeed({ now = Date.now, size = HISTORY_SIZE } = {}) {
 // ═══════════════════════════════════════════
 // onMessage(platform, username, text, { id, sentAt })
 // onStatus(platform, status, detail)
-function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, Socket = WebSocket }) {
+function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, Socket = WebSocket, Twitch = tmi.Client }) {
   const timers = new Set();
   const sockets = new Set();
+  let twitch = null;
   let stopped = false;
+
+  // A request can finish after the readers were stopped, so nothing gets out then
+  const deliver = (...args) => { if (!stopped) onMessage(...args); };
+  const setStatus = (...args) => { if (!stopped) onStatus(...args); };
 
   const later = (fn, ms) => {
     if (stopped) return;
@@ -95,13 +102,40 @@ function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, 
       try {
         wait = await step();
       } catch (err) {
-        onStatus(platform, 'error', err.message);
+        setStatus(platform, 'error', err.message);
         wait = err.retryIn || errorDelay;
       }
       later(run, wait);
     };
-    onStatus(platform, 'starting');
+    setStatus(platform, 'starting');
     run();
+  }
+
+  // ── Twitch (chat connection, no login needed to read) ──
+  function startTwitch() {
+    const channel = env.TWITCH_CHANNEL;
+    const client = new Twitch({
+      options: { debug: false },
+      identity: env.TWITCH_BOT_USERNAME ? {
+        username: env.TWITCH_BOT_USERNAME,
+        password: env.TWITCH_OAUTH_TOKEN,
+      } : undefined,
+      channels: [channel],
+    });
+    twitch = client;
+
+    client.on('connected', () => setStatus('twitch', 'connected', `#${channel}`));
+    client.on('disconnected', () => setStatus('twitch', 'disconnected'));
+    client.on('message', (_channel, tags, message, self) => {
+      if (self) return;
+      deliver('twitch', tags['display-name'] || tags.username, message, {
+        id: tags.id,
+        sentAt: Number(tags['tmi-sent-ts']) || undefined,
+      });
+    });
+    client.connect()
+      .then(() => { if (stopped) client.disconnect().catch(() => {}); })
+      .catch((err) => setStatus('twitch', 'error', err?.message || String(err)));
   }
 
   // ── YouTube (Data API, API key) ──
@@ -150,23 +184,23 @@ function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, 
       try {
         if (!chatId) {
           if (!channel) {
-            onStatus('youtube', 'error', 'Set YOUTUBE_CHANNEL to your handle or channel ID');
+            setStatus('youtube', 'error', 'Set YOUTUBE_CHANNEL to your handle or channel ID');
             return 10 * 60000;
           }
           chatId = await findChat();
           pageToken = '';
           if (!chatId) {
-            onStatus('youtube', 'waiting', 'No live stream found');
-            return 60000;
+            setStatus('youtube', 'waiting', 'No live stream found');
+            return 90000; // About 2,000 of the 10,000 daily units
           }
         }
         const params = { liveChatId: chatId, part: 'snippet,authorDetails', maxResults: '200' };
         if (pageToken) params.pageToken = pageToken;
         const data = await yt('liveChat/messages', params);
-        onStatus('youtube', 'connected');
+        setStatus('youtube', 'connected');
         pageToken = data.nextPageToken || '';
         for (const item of data.items || []) {
-          onMessage('youtube', item.authorDetails?.displayName || 'YouTube viewer', item.snippet?.displayMessage || '', {
+          deliver('youtube', item.authorDetails?.displayName || 'YouTube viewer', item.snippet?.displayMessage || '', {
             id: item.id,
             sentAt: item.snippet?.publishedAt,
           });
@@ -178,7 +212,7 @@ function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, 
         if (['liveChatEnded', 'liveChatNotFound', 'liveChatDisabled'].includes(err.reason)) {
           chatId = fixedChatId;
           pageToken = '';
-          onStatus('youtube', 'waiting', err.reason === 'liveChatDisabled' ? 'Live chat is turned off for this stream' : 'The last live chat has ended');
+          setStatus('youtube', 'waiting', err.reason === 'liveChatDisabled' ? 'Live chat is turned off for this stream' : 'The last live chat has ended');
           return 60000;
         }
         if (err.reason === 'quotaExceeded' || err.reason === 'dailyLimitExceeded') err.retryIn = 15 * 60000;
@@ -227,14 +261,14 @@ function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, 
           if (event === 'pusher:ping') {
             ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
           } else if (event === 'pusher_internal:subscription_succeeded') {
-            onStatus('kick', 'connected');
+            setStatus('kick', 'connected');
           } else if (event === 'pusher:error' || event === 'pusher:subscription_error') {
             problem = payload?.message || 'Kick refused the chat connection';
             ws.close();
           } else if (event === 'App\\Events\\ChatMessageEvent') {
             // Emotes arrive as [emote:12345:name]
             const text = String(payload.content || '').replace(/\[emote:\d+:([^\]]*)\]/g, '$1');
-            onMessage('kick', payload.sender?.username || 'Kick viewer', text, {
+            deliver('kick', payload.sender?.username || 'Kick viewer', text, {
               id: payload.id,
               sentAt: payload.created_at,
             });
@@ -246,13 +280,13 @@ function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, 
       ws.on('close', () => {
         sockets.delete(ws);
         if (stopped) return;
-        if (problem) onStatus('kick', 'error', problem);
-        else onStatus('kick', 'reconnecting');
+        if (problem) setStatus('kick', 'error', problem);
+        else setStatus('kick', 'reconnecting');
         later(connect, problem ? 30000 : 5000);
       });
     }
 
-    onStatus('kick', 'starting');
+    setStatus('kick', 'starting');
     connect();
   }
 
@@ -269,7 +303,7 @@ function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, 
         checkedAt = Date.now();
       }
       if (!liveId) {
-        onStatus(platform, 'waiting', waiting);
+        setStatus(platform, 'waiting', waiting);
         return 20000;
       }
       let data;
@@ -279,10 +313,10 @@ function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, 
         if (err.code === 100) liveId = fixedId;
         throw err;
       }
-      onStatus(platform, 'connected');
+      setStatus(platform, 'connected');
       const messages = (data.data || []).map(toMessage);
       messages.sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt));
-      for (const m of messages) onMessage(platform, m.username, m.text, { id: m.id, sentAt: m.sentAt });
+      for (const m of messages) deliver(platform, m.username, m.text, { id: m.id, sentAt: m.sentAt });
       return interval;
     }, 20000);
   }
@@ -333,21 +367,103 @@ function startChatReaders(env, { onMessage, onStatus, fetch = globalThis.fetch, 
 
   const start = (platform, needed, run) => {
     if (env[`${platform.toUpperCase()}_ENABLED`] !== 'true') return;
-    if (!env[needed]) onStatus(platform, 'error', `${needed} is not set`);
+    if (!env[needed]) setStatus(platform, 'error', `${needed} is not set`);
     else run();
   };
+  start('twitch', 'TWITCH_CHANNEL', startTwitch);
   start('youtube', 'YOUTUBE_API_KEY', startYoutube);
   start('kick', 'KICK_CHANNEL_ID', startKick);
   start('facebook', 'FACEBOOK_PAGE_ACCESS_TOKEN', startFacebook);
   start('instagram', 'INSTAGRAM_PAGE_ACCESS_TOKEN', startInstagram);
 
   return {
+    say(platform, message) {
+      if (platform === 'twitch' && twitch) twitch.say(env.TWITCH_CHANNEL, message).catch(() => {});
+    },
     stop() {
       stopped = true;
+      twitch?.disconnect().catch(() => {});
       timers.forEach(clearTimeout);
       sockets.forEach(ws => ws.close());
     },
   };
 }
 
-module.exports = { createFeed, startChatReaders };
+// ═══════════════════════════════════════════
+// STREAMING NAMES
+// ═══════════════════════════════════════════
+// Settings that hold a secret or an ID for one platform. Add the name to give
+// each name its own, for example FACEBOOK_PAGE_ACCESS_TOKEN_MYNAME.
+const OWN_SETTINGS = {
+  FACEBOOK: ['FACEBOOK_PAGE_ACCESS_TOKEN', 'FACEBOOK_LIVE_VIDEO_ID'],
+  INSTAGRAM: ['INSTAGRAM_PAGE_ACCESS_TOKEN', 'INSTAGRAM_LIVE_MEDIA_ID'],
+};
+
+// The settings for one name. With several names, a platform that name has no
+// channel for stays off, so one name never shows another's chat.
+function settingsFor(env, entry, several) {
+  if (!entry) return env;
+  const settings = {
+    ...env,
+    TWITCH_CHANNEL: entry.twitch || '',
+    YOUTUBE_CHANNEL: entry.youtube || '',
+    KICK_CHANNEL_ID: entry.kickChatroomId || '',
+  };
+  if (!several) return settings;
+
+  settings.YOUTUBE_LIVE_CHAT_ID = '';
+  for (const [platform, key] of [['TWITCH', 'TWITCH_CHANNEL'], ['YOUTUBE', 'YOUTUBE_CHANNEL'], ['KICK', 'KICK_CHANNEL_ID']]) {
+    if (!settings[key]) settings[`${platform}_ENABLED`] = 'false';
+  }
+  const suffix = entry.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  for (const [platform, keys] of Object.entries(OWN_SETTINGS)) {
+    for (const key of keys) settings[key] = env[`${key}_${suffix}`] || '';
+    if (!settings[keys[0]]) settings[`${platform}_ENABLED`] = 'false';
+  }
+  return settings;
+}
+
+// Reads the chats of the active name, and switches when that changes.
+// names comes from streamer-names.js.
+function createLiveChat(env, { names, onSwitch, now, ...readerOptions }) {
+  const feed = createFeed({ now });
+  let current = '';
+  let settings = null;
+  let readers = null;
+
+  function follow() {
+    const { entry } = names.active();
+    const next = settingsFor(env, entry, names.list().length > 1);
+    // Renaming or picking the same name again shouldn't drop the connections
+    if (JSON.stringify([entry?.id, next]) === JSON.stringify([current, settings])) return false;
+    readers?.stop();
+    current = entry?.id || '';
+    settings = next;
+    onSwitch(settings);
+    const name = current;
+    readers = startChatReaders(settings, {
+      ...readerOptions,
+      onMessage: (platform, username, message, meta) => readerOptions.onMessage(platform, username, message, { ...meta, name }),
+    });
+    return true;
+  }
+
+  return {
+    start() {
+      follow();
+      names.onChange(() => { follow(); readerOptions.onUpdate?.(); });
+    },
+    say: (platform, message) => readers?.say(platform, message),
+    add: (message) => feed.add({ ...message, name: message.name ?? current }),
+    // Recent messages, and the names to choose from
+    snapshot: () => ({
+      type: 'chat_history',
+      messages: feed.history(current),
+      names: names.list().map(({ id, name }) => ({ id, name })),
+      active: current,
+      picked: names.active().picked || '',
+    }),
+  };
+}
+
+module.exports = { createFeed, startChatReaders, createLiveChat, settingsFor };
