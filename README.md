@@ -57,9 +57,9 @@ YOUTUBE_ENABLED=true
 YOUTUBE_API_KEY=your_youtube_api_key
 ```
 
-### 3. Add stream keys to the RTMP relay
+### 3. Set your access token
 
-Edit `relay/nginx.conf` and add your platform stream keys in the `push` directives. This file is ignored by git so your keys stay private; never put real keys in `nginx.conf.example`.
+Put a long random password in `chat-bridge/.env` as `ACCESS_TOKEN`. You sign in with it to use the controls and the platforms page. `openssl rand -hex 24` makes a good one. Without it, the controls stay locked.
 
 ### 4. Start everything
 
@@ -67,13 +67,9 @@ Edit `relay/nginx.conf` and add your platform stream keys in the `push` directiv
 docker compose up -d
 ```
 
-### 5. Point OBS to your relay
+### 5. Add your platforms and point OBS to your relay
 
-| Setting | Value |
-|---------|-------|
-| **Service** | Custom |
-| **Server** | `rtmp://your-server:1935/live` |
-| **Stream Key** | `stream` |
+Open `http://your-server:8888/platforms.html`, sign in and add the name you stream under. Then paste a stream key for each platform. The page also shows the server address and the private stream key to put in OBS under Settings, Stream (Service: Custom).
 
 ### 6. Add the overlay in OBS
 
@@ -95,6 +91,7 @@ That's it — you're live on every connected platform.
 | URL | Description |
 |-----|-------------|
 | `:8888/?obs=1` | Main overlay (timer, tasks, chat, now-playing) |
+| `:8888/platforms.html` | Platforms and stream keys |
 | `:8888/chat-overlay.html` | Floating chat bubbles |
 | `:8888/chat.html` | Unified chat reader |
 

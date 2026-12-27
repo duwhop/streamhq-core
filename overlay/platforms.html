@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stream HQ — Platforms</title>
+<script src="/auth/guard.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { background: #07070c; color: #e2e8f0; font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 24px 16px 64px; }
+  [hidden] { display: none !important; }
+  main { max-width: 1080px; margin: 0 auto; }
+  h1 { font-size: 22px; }
+  h2 { font-size: 16px; }
+  a { color: #00f0ff; }
+  .muted { color: #94a3b8; font-size: 14px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .spread { justify-content: space-between; }
+  .card { background: #0c0c14; border: 1px solid #1e293b; border-radius: 12px; padding: 18px; }
+  .notice { border-color: #f59e0b80; color: #fcd34d; margin-top: 16px; }
+  #names { margin: 20px 0 16px; }
+  #add { margin-bottom: 14px; }
+  #platforms { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; margin-top: 14px; }
+  #platforms .card { display: flex; flex-direction: column; gap: 12px; }
+  #platforms .help { flex: 1; }
+  button, input { font: inherit; border-radius: 8px; padding: 9px 13px; min-height: 42px; }
+  button { background: transparent; border: 1px solid #334155; color: #e2e8f0; cursor: pointer; }
+  button:hover { border-color: #64748b; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.main, button[aria-pressed=true] { border-color: #00f0ff80; background: #00f0ff1a; color: #00f0ff; }
+  button.quiet { border: 0; padding: 0 4px; color: #94a3b8; text-decoration: underline; font-size: 14px; }
+  input { width: 100%; background: #07070c; border: 1px solid #334155; color: inherit; }
+  :focus-visible { outline: 2px solid #00f0ff; outline-offset: 2px; }
+  label { display: block; font-size: 14px; color: #cbd5e1; }
+  label input { margin-top: 4px; }
+  form { display: grid; gap: 10px; }
+  code { font: 14px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; align-items: center; margin-top: 12px; }
+  dt { color: #94a3b8; }
+  dd { margin: 0; }
+  .switch { width: 52px; min-height: 30px; height: 30px; padding: 0; border-radius: 15px; position: relative; flex: none; }
+  .switch::after { content: ''; position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; border-radius: 50%; background: #64748b; transition: transform .15s; }
+  .switch[aria-checked=true] { background: #00f0ff33; border-color: #00f0ff; }
+  .switch[aria-checked=true]::after { transform: translateX(22px); background: #00f0ff; }
+  .status { font-weight: 600; font-size: 14px; }
+  .status.live { color: #4ade80; }
+  .status.wait { color: #fcd34d; }
+  .status.bad { color: #f87171; }
+  .error { color: #f87171; font-size: 14px; }
+  .error:empty { display: none; }
+  @media (max-width: 480px) { dl { grid-template-columns: 1fr; gap: 2px; } dd { margin-bottom: 10px; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="row spread">
+    <h1>Platforms</h1>
+    <a href="/">Back to controls</a>
+  </div>
+  <p class="muted">Pick a name, add its keys and choose where its stream goes. You can switch platforms on and off while you are live.</p>
+  <p class="card notice" id="insecure" hidden>This page is open over a connection that isn't encrypted. Someone on the same network could read the keys you type. Use https, or open it on the server itself.</p>
+  <p class="card notice" id="problem" role="alert" hidden></p>
+  <div id="names" class="row"></div>
+  <form id="add" class="card" hidden>
+    <label>Name you stream under <input name="name" maxlength="80" required placeholder="yourname"></label>
+    <p class="error" role="alert"></p>
+    <div class="row"><button class="main">Add name</button></div>
+  </form>
+  <div id="content" hidden>
+    <section class="card">
+      <div class="row spread"><h2 id="obsTitle"></h2><span id="total" class="status"></span></div>
+      <dl>
+        <dt>Service</dt><dd>Custom</dd>
+        <dt>Server</dt><dd><code id="server"></code></dd>
+        <dt>Stream key</dt>
+        <dd class="row"><code id="obsKey">••••••••••••</code><button id="showKey">Show</button><button id="copyKey">Copy</button><button id="renewKey" class="quiet">Make a new one</button></dd>
+      </dl>
+      <p class="muted" id="obsNote" role="status" style="margin-top:10px">This key is only for OBS. It tells StreamHQ which name you are streaming as, and nobody can stream to you without it.</p>
+    </section>
+    <div id="platforms"></div>
+  </div>
+  <div id="removed"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const DOTS = '••••••••••••';
+let data = null;      // What the sender last said
+let names = null;     // The shared list of streaming names
+let current = '';     // The name being shown
+let cards = {};       // platform → function that updates its card
+let failed = false;
+
+function make(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+async function call(path, method, body) {
+  let response;
+  try {
+    response = await fetch(path, { method, cache: 'no-store', headers: body && { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  } catch { throw new Error('Could not reach StreamHQ. Try again.'); }
+  if (response.status === 401) location.reload(); // Sends a signed-out visitor to the sign-in page
+  let answer;
+  try { answer = await response.json(); } catch { throw new Error('StreamHQ is not answering. Try again.'); }
+  if (!response.ok) throw new Error(answer.error || 'Something went wrong. Try again.');
+  return answer;
+}
+const api = (path = '', method = 'GET', body) => call(`/dashboard/destinations${path}`, method, body);
+const accountPath = () => `/accounts/${current}`;
+const nameOf = (id) => names.names.find((entry) => entry.id === id)?.name || '';
+const isLive = () => data.live.some((stream) => stream.id === current);
+const day = (time) => new Date(time).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+function show(answer) {
+  data = { ...data, ...answer };
+  render();
+}
+
+// ── One platform ─────────────────────────────
+
+function describe(target, info) {
+  if (!target?.hasKey) return ['No key yet', ''];
+  if (!target.on) return ['Off', ''];
+  if (target.state === 'live') return [`Live, ${(target.kbps / 1000).toFixed(1)} Mbps`, 'live'];
+  if (target.state === 'connecting') return ['Connecting…', 'wait'];
+  if (target.state === 'retrying') return [`Trying again. ${target.message}`, 'bad'];
+  if (info.newKeyEachStream && target.usedAt) return ['Needs a new key', 'wait'];
+  return ['Ready for your next stream', ''];
+}
+
+function platformCard(platform, info) {
+  const status = make('p', { className: 'status' });
+  const saved = make('span', { className: 'muted' });
+  const error = make('p', { className: 'error', role: 'alert' });
+  const toggle = make('button', { className: 'switch', type: 'button' });
+  toggle.setAttribute('role', 'switch');
+  toggle.setAttribute('aria-label', `Send to ${info.label}`);
+  const key = make('input', { type: 'password', autocomplete: 'new-password', spellcheck: false });
+  const url = make('input', { type: 'text', autocomplete: 'off', spellcheck: false, placeholder: 'rtmps://' });
+  const save = make('button', { className: 'main' });
+  const forget = make('button', { type: 'button', className: 'quiet', textContent: 'Delete key' });
+  const path = `${accountPath()}/platforms/${platform}`;
+  const target = () => data.accounts[current]?.platforms[platform];
+  const run = async (action) => {
+    error.textContent = '';
+    save.disabled = toggle.disabled = true;
+    try { show(await action()); return true; } catch (e) { error.textContent = e.message; return false; } finally { save.disabled = false; update(); }
+  };
+  const form = make('form', {},
+    make('label', { textContent: 'Stream key' }, key),
+    make('label', { textContent: 'Server address' }, url),
+    make('div', { className: 'row' }, save, forget));
+  url.value = target()?.url || info.url;
+
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (!key.value.trim() && url.value.trim() === target()?.url) { error.textContent = 'Paste a key first.'; return; }
+    // The first key also switches the platform on
+    const body = { url: url.value, key: key.value, ...(target()?.hasKey ? {} : { on: true }) };
+    if (await run(() => api(path, 'POST', body))) { key.value = ''; url.value = target().url; }
+  };
+  toggle.onclick = () => run(() => api(path, 'POST', { on: !target()?.on }));
+  forget.onclick = async () => {
+    if (forget.textContent === 'Delete key') { forget.textContent = 'Press again to delete it'; return; }
+    if (await run(() => api(path, 'DELETE'))) url.value = info.url;
+    forget.textContent = 'Delete key';
+  };
+
+  function update() {
+    const now = target();
+    const [text, kind] = describe(now, info);
+    if (status.textContent !== text) status.textContent = text;
+    status.className = `status ${kind}`;
+    toggle.setAttribute('aria-checked', String(!!now?.on));
+    toggle.disabled = !now?.hasKey;
+    saved.textContent = now?.hasKey ? `Key saved ${day(now.savedAt)}` : '';
+    key.placeholder = now?.hasKey ? 'Paste a new key to replace it' : 'Paste your key';
+    save.textContent = now?.hasKey ? 'Save' : 'Save and switch on';
+    forget.hidden = !now?.hasKey;
+  }
+  cards[platform] = update;
+  update();
+  return make('section', { className: 'card' },
+    make('div', { className: 'row spread' }, make('h2', { textContent: info.label }), toggle),
+    make('div', { className: 'row spread' }, status, saved),
+    make('p', { className: 'muted help' }, `${info.help} `, make('a', { href: info.keyPage, target: '_blank', rel: 'noopener noreferrer', textContent: `Open ${info.label}` })),
+    form, error);
+}
+
+// ── The page ─────────────────────────────────
+
+function openName(id) {
+  current = id;
+  cards = {};
+  $('obsKey').textContent = DOTS;
+  $('showKey').textContent = 'Show';
+  $('renewKey').textContent = 'Make a new one';
+  $('platforms').replaceChildren(...Object.entries(data.platforms).map(([platform, info]) => platformCard(platform, info)));
+  $('add').hidden = true;
+  render();
+}
+
+function renderNames(list) {
+  const text = JSON.stringify([list, data.live.map((stream) => stream.id), current]);
+  if ($('names').dataset.shown === text) return;
+  $('names').dataset.shown = text;
+  $('names').replaceChildren(...list.map((entry) => {
+    const live = data.live.some((stream) => stream.id === entry.id);
+    const button = make('button', { textContent: entry.name + (live ? ' (live)' : ''), onclick: () => openName(entry.id) });
+    button.setAttribute('aria-pressed', String(entry.id === current));
+    return button;
+  }), make('button', { textContent: '+ Add name', onclick: () => { $('add').hidden = !$('add').hidden; if (!$('add').hidden) $('add').elements.name.focus(); } }));
+}
+
+function renderRemoved(list) {
+  const gone = Object.entries(data.accounts).filter(([id, { platforms }]) => !list.some((entry) => entry.id === id) && Object.values(platforms).some((target) => target.hasKey));
+  const text = JSON.stringify(gone.map(([id]) => id));
+  if ($('removed').dataset.shown === text) return;
+  $('removed').dataset.shown = text;
+  $('removed').replaceChildren(...gone.map(([id, { platforms }]) => make('div', { className: 'card row spread', style: 'margin-top:14px' },
+    make('span', { textContent: `Keys for ${Object.keys(platforms).map((p) => data.platforms[p].label).join(', ')} are still saved for a name you removed.` }),
+    make('button', { textContent: 'Delete these keys', onclick: async () => { try { show(await api(`/accounts/${id}`, 'DELETE')); } catch (e) { problem(e.message); } } }))));
+}
+
+function problem(text) {
+  $('problem').textContent = text;
+  $('problem').hidden = !text;
+}
+
+function render() {
+  // Without a saved name there is only a stand-in, which goes away when the first name is added
+  const list = names.names.filter((entry) => entry.name);
+  if (!list.some((entry) => entry.id === current)) {
+    const first = list.find((entry) => entry.id === names.activeId) || list[0];
+    if (first) return openName(first.id);
+    current = '';
+    $('add').hidden = false;
+  }
+  renderNames(list);
+  renderRemoved(list);
+  problem(failed ? 'Could not reach StreamHQ. The states below may be out of date.' : data.relayOk ? '' : 'The relay is not running, so nothing can be streamed right now.');
+  $('content').hidden = !current;
+  if (!current) return;
+  $('obsTitle').textContent = `OBS settings for ${nameOf(current)}`;
+  $('server').textContent = `rtmp://${data.obsServer || location.hostname}:1935/live`;
+  for (const update of Object.values(cards)) update();
+  const sending = Object.values(data.accounts[current]?.platforms || {}).filter((target) => target.state === 'live');
+  const kbps = sending.reduce((sum, target) => sum + target.kbps, 0);
+  $('total').className = `status ${isLive() ? 'live' : ''}`;
+  $('total').textContent = !isLive() ? 'Not streaming' : `Live on ${sending.length} ${sending.length === 1 ? 'platform' : 'platforms'}, sending ${(kbps / 1000).toFixed(1)} Mbps (${(kbps * 0.00045).toFixed(1)} GB an hour)`;
+}
+
+async function obsKey(renew) {
+  return (await api(`${accountPath()}/obs-key`, 'POST', { renew })).obsKey;
+}
+const note = (text) => { $('obsNote').textContent = text; };
+$('showKey').onclick = async () => {
+  if ($('showKey').textContent === 'Hide') { $('obsKey').textContent = DOTS; $('showKey').textContent = 'Show'; return; }
+  try { $('obsKey').textContent = await obsKey(); $('showKey').textContent = 'Hide'; } catch (e) { note(e.message); }
+};
+$('copyKey').onclick = async () => {
+  try {
+    const key = await obsKey();
+    try { await navigator.clipboard.writeText(key); note('Copied. Paste it into Stream Key in OBS.'); } catch {
+      // Browsers only allow copying on https pages
+      $('obsKey').textContent = key; $('showKey').textContent = 'Hide';
+      getSelection().selectAllChildren($('obsKey'));
+      note('Your browser doesn\'t let this page copy. The key is selected, so press Ctrl+C or Cmd+C.');
+    }
+  } catch (e) { note(e.message); }
+};
+$('renewKey').onclick = async () => {
+  if ($('renewKey').textContent === 'Make a new one') { $('renewKey').textContent = 'Press again to replace it'; note('The old key stops working for your next stream, so OBS will need the new one.'); return; }
+  try { $('obsKey').textContent = await obsKey(true); $('showKey').textContent = 'Hide'; note('New key made. Put it in OBS before your next stream.'); } catch (e) { note(e.message); }
+  $('renewKey').textContent = 'Make a new one';
+};
+$('add').onsubmit = async (event) => {
+  event.preventDefault();
+  const error = $('add').querySelector('.error');
+  error.textContent = '';
+  const name = $('add').elements.name.value;
+  try {
+    names = await call('/dashboard/names');
+    names = await call('/dashboard/names', 'POST', { names: [...names.names.filter((entry) => entry.name), { name }] });
+    $('add').reset();
+    openName(names.names[names.names.length - 1].id);
+  } catch (e) { error.textContent = e.message; }
+};
+
+async function refresh() {
+  try {
+    [names, data] = await Promise.all([call('/dashboard/names'), api()]);
+    failed = false;
+    render();
+  } catch (e) {
+    failed = true;
+    if (data && names) render(); else problem(e.message);
+  }
+  setTimeout(refresh, 3000);
+}
+$('insecure').hidden = location.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+refresh();
+</script>
+</body>
+</html>
