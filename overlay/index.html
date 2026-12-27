@@ -202,6 +202,162 @@
     // ═══════════════════════════════════════════
     // MAIN OVERLAY
     // ═══════════════════════════════════════════
+    // The names you stream under. Each has its own channels, for chat and announcements
+    const NAME_FIELDS = [
+      ["name", "Streamer name", "The name viewers know you by"],
+      ["twitch", "Twitch channel", "yourname"],
+      ["youtube", "YouTube channel", "@yourname"],
+      ["kick", "Kick channel", "yourname"],
+      ["kickChatroomId", "Kick chatroom ID, for chat", "A number"],
+      ["links", "Other links", "Full addresses, separated by commas"],
+      ["relayName", "Name in your OBS server address", "Only if it differs from the names above"],
+    ];
+
+    function NamesPanel({ color }) {
+      const url = `http://${location.hostname}:9091/dashboard/names`;
+      const [info, setInfo] = useState(null);
+      const [editId, setEditId] = useState(null); // An id, "new" or null
+      const [edits, setEdits] = useState({});
+      const [note, setNote] = useState("");
+
+      const call = async (path, body) => {
+        const res = await fetch(url + path, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        setInfo(data);
+      };
+      useEffect(() => {
+        const load = () => call("").catch(() => setNote("Could not reach the bridge."));
+        load();
+        const timer = setInterval(load, 10000);
+        return () => clearInterval(timer);
+      }, []);
+      const run = async (action, done) => {
+        setNote("");
+        try { await action(); setNote(done); } catch (e) { setNote(e.message || "Could not reach the bridge."); }
+      };
+
+      const names = info?.names || [];
+      const active = names.find(n => n.id === info.activeId);
+      const editing = names.find(n => n.id === editId);
+      const open = (id) => { setEditId(editId === id ? null : id); setEdits({}); setNote(""); };
+      const valueOf = (field) => edits[field] ?? (field === "links" ? editing?.links.join(", ") : editing?.[field]) ?? "";
+      const save = () => run(async () => {
+        const entry = { ...editing, ...edits };
+        // The entry made from the settings file is only a stand-in until the first name is saved
+        const kept = info.fromSettings && !names[0].name ? [] : names;
+        await call("", { names: editing ? names.map(n => n.id === editId ? entry : n) : [...kept, entry] });
+        setEditId(null); setEdits({});
+      }, "Saved.");
+      const remove = () => run(async () => {
+        await call("", { names: names.filter(n => n.id !== editId) });
+        setEditId(null); setEdits({});
+      }, "Removed.");
+
+      const input = { width:"100%",boxSizing:"border-box",background:"#0a0a10",border:"1px solid #1e293b",borderRadius:5,padding:"6px 8px",color:"#e2e8f0",fontSize:10,fontFamily:"inherit",marginBottom:6 };
+      const label = { fontSize:9,color:"#94a3b8",marginBottom:3 };
+      const button = (on) => ({ padding:"6px 8px",borderRadius:5,fontSize:9,fontFamily:"inherit",cursor:"pointer",border:`1px solid ${on ? color+"88" : "#1e293b"}`,background:on ? color+"18" : "transparent",color:on ? color : "#94a3b8" });
+      const row = { display:"flex",flexWrap:"wrap",gap:6,marginBottom:10 };
+      const how = !active ? "" : info.source === "picked" ? "You picked this name. It goes back to automatic after this stream."
+        : info.source === "stream" ? "Found from your stream."
+        : info.live ? "Your stream doesn't say which name this is, so this is the last one used. Pick one if it's wrong."
+        : "This is the last one used. It updates when you go live.";
+
+      return (
+        <>
+          <div style={{fontSize:9,color,letterSpacing:".1em",marginBottom:8}}>STREAMING AS</div>
+          <div style={{fontSize:12,color:"#e2e8f0",marginBottom:3,overflowWrap:"anywhere"}}>{active?.name || "No name yet"}</div>
+          <div style={{fontSize:9,color:"#94a3b8",lineHeight:1.5,marginBottom:8}}>{how}</div>
+          <div style={row}>
+            <button aria-pressed={!info?.picked} onClick={()=>run(()=>call("/active",{id:""}),"")} style={button(!info?.picked)}>Automatic</button>
+            {names.filter(n=>n.name).map(n=>(
+              <button key={n.id} aria-pressed={info.picked===n.id} onClick={()=>run(()=>call("/active",{id:n.id}),"")} style={button(info.picked===n.id)}>{n.name}</button>
+            ))}
+          </div>
+          <div style={{fontSize:9,color,letterSpacing:".1em",marginBottom:8}}>EDIT YOUR NAMES</div>
+          <div style={row}>
+            {names.filter(n=>n.name).map(n=><button key={n.id} aria-expanded={editId===n.id} onClick={()=>open(n.id)} style={button(editId===n.id)}>{n.name}</button>)}
+            <button aria-expanded={editId==="new"} onClick={()=>open("new")} style={button(editId==="new")}>+ Add a name</button>
+          </div>
+          {editId && (
+            <>
+              {NAME_FIELDS.map(([field,text,placeholder])=>(
+                <label key={field} style={{display:"block"}}>
+                  <div style={label}>{text}</div>
+                  <input value={valueOf(field)} onChange={e=>setEdits({...edits,[field]:e.target.value})} placeholder={placeholder} style={input}/>
+                </label>
+              ))}
+              <div style={{display:"flex",gap:6}}>
+                <button onClick={save} style={{...button(true),flex:1}}>SAVE</button>
+                {editing && !info.fromSettings && <button onClick={remove} style={{...button(false),flex:1}}>REMOVE</button>}
+              </div>
+            </>
+          )}
+          <div role="status" style={{fontSize:9,color:"#94a3b8",lineHeight:1.5,marginTop:8}}>{note}</div>
+        </>
+      );
+    }
+
+    // What you're streaming, for the Discord announcement
+    function DiscordPanel({ color }) {
+      const url = `http://${location.hostname}:9091/dashboard/discord`;
+      const [info, setInfo] = useState(null);
+      const [edits, setEdits] = useState({}); // Only what was typed here and not saved yet
+      const [note, setNote] = useState("");
+
+      const call = async (path, options) => {
+        const res = await fetch(url + path, options);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        setInfo(data);
+        return data;
+      };
+      // Keeps the boxes current, because they are cleared when a stream ends
+      useEffect(() => {
+        const load = () => call("").catch(() => setNote("Could not reach the bridge."));
+        load();
+        const timer = setInterval(load, 10000);
+        return () => clearInterval(timer);
+      }, []);
+
+      const save = async () => {
+        await call("", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(edits) });
+        setEdits({});
+      };
+      const run = async (action, done) => {
+        setNote("");
+        try { await action(); setNote(done); } catch (e) { setNote(e.message || "Could not reach the bridge."); }
+      };
+      const input = { width:"100%",boxSizing:"border-box",background:"#0a0a10",border:"1px solid #1e293b",borderRadius:5,padding:"6px 8px",color:"#e2e8f0",fontSize:10,fontFamily:"inherit",marginBottom:6 };
+      const label = { fontSize:9,color:"#94a3b8",marginBottom:3 };
+      const button = { flex:1,padding:"6px 8px",borderRadius:5,fontSize:9,fontFamily:"inherit",cursor:"pointer",border:`1px solid ${color}44`,background:color+"12",color };
+      const state = !info ? "" : info.problems.length ? info.problems.join(". ")
+        : !info.configured ? "Off. Set DISCORD_WEBHOOK_URL in chat-bridge/.env to turn it on."
+        : info.announced ? "This stream has been announced."
+        : info.live ? "You are live. The announcement is on its way."
+        : "On. Posts about 30 seconds after you go live.";
+      const failed = info?.lastResult && !info.lastResult.ok ? info.lastResult.message : "";
+
+      return (
+        <>
+          <div style={{fontSize:9,color,letterSpacing:".1em",marginBottom:8}}>DISCORD ANNOUNCEMENT</div>
+          <div style={{fontSize:9,color:"#94a3b8",lineHeight:1.5,marginBottom:10}}>{state}</div>
+          <div style={{fontSize:10,color:"#e2e8f0",lineHeight:1.5,marginBottom:10,overflowWrap:"anywhere"}}>Announces you as <b>{info?.streamerName || "The stream"}</b>. Change it under NAMES.</div>
+          <div style={label}>What you're streaming</div>
+          <input aria-label="Stream title" value={edits.title ?? info?.title ?? ""} maxLength={140} onChange={e=>setEdits({...edits,title:e.target.value})} placeholder="Title" style={input}/>
+          <input aria-label="Game or category" value={edits.category ?? info?.category ?? ""} maxLength={100} onChange={e=>setEdits({...edits,category:e.target.value})} placeholder="Game or category" style={input}/>
+          <div style={label}>Playing with (optional)</div>
+          <input aria-label="Gamer tags" value={edits.guests ?? info?.guests ?? ""} maxLength={450} onChange={e=>setEdits({...edits,guests:e.target.value})} placeholder="Gamer tags, separated by commas" style={input}/>
+          <div style={{display:"flex",gap:6}}>
+            <button onClick={()=>run(save,"Saved for your next announcement.")} style={button}>SAVE</button>
+            <button disabled={!info?.configured} onClick={()=>run(async()=>{await save();await call("/test",{method:"POST"});},"Test posted. Check your Discord channel.")} style={{...button,opacity:info?.configured?1:0.4}}>SEND TEST</button>
+          </div>
+          <div role="status" style={{fontSize:9,color:"#94a3b8",lineHeight:1.5,marginTop:8}}>{note || failed}</div>
+          <div style={{fontSize:8,color:"#64748b",marginTop:8,lineHeight:1.5}}>These boxes clear after each stream. If the title is empty, it uses your scheduled title, then your Twitch title and category.</div>
+        </>
+      );
+    }
+
     function StreamHQ() {
       // ── Layout ──
       const [overlayW, setOverlayW] = useState(URL_W || 960);
@@ -727,7 +883,7 @@
                 <div style={{display:"flex",gap:3,flexWrap:"wrap"}}>
                   <button onClick={async()=>{try{const url=`http://${location.hostname}:9091/recording/${isRecording?'stop':'start'}`;await fetch(url,{method:'POST'});}catch(e){console.error('[Rec]',e);}}} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",border:isRecording?"1px solid #ef444444":"1px solid #1e293b",background:isRecording?"#ef444412":"transparent",color:isRecording?"#ef4444":"#64748b"}}>{isRecording?"\u25CF STOP":"\u25CB REC"}</button>
                   <button onClick={()=>{setObsMode(!obsMode);}} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",border:obsMode?"1px solid #00f0ff44":"1px solid #1e293b",background:obsMode?"#00f0ff12":"transparent",color:obsMode?"#00f0ff":"#64748b"}}>{obsMode?"\u25C9 OBS":"\u25CB OBS"}</button>
-                  {["size","widgets","timer","commands","music"].map(p=>(
+                  {["size","widgets","timer","commands","music","names","discord"].map(p=>(
                     <button key={p} onClick={()=>setShowPanel(showPanel===p?"none":p)} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",textTransform:"uppercase",border:showPanel===p?`1px solid ${phaseColor}44`:"1px solid #1e293b",background:showPanel===p?phaseColor+"12":"transparent",color:showPanel===p?phaseColor:"#64748b"}}>{p}</button>
                   ))}
                 </div>
@@ -787,6 +943,10 @@
                       </div>
                     </>
                   )}
+
+                  {showPanel==="names"&&<NamesPanel color={phaseColor}/>}
+
+                  {showPanel==="discord"&&<DiscordPanel color={phaseColor}/>}
 
                   {showPanel==="widgets"&&(
                     <>

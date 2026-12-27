@@ -31,6 +31,8 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const cron = require('node-cron');
+const { createDiscord } = require('./discord');
+const { createStreamerNames, parsePublishers } = require('./streamer-names');
 require('dotenv').config();
 
 // ═══════════════════════════════════════════
@@ -66,6 +68,9 @@ const C = {
   instagramPageToken: process.env.INSTAGRAM_PAGE_ACCESS_TOKEN || '',
   instagramLiveMediaId: process.env.INSTAGRAM_LIVE_MEDIA_ID || '',
 };
+
+// The names you stream under, and which one is active
+const names = createStreamerNames(process.env);
 
 // ═══════════════════════════════════════════
 // ANALYTICS ENGINE
@@ -1068,6 +1073,8 @@ async function fetchRtmpStats() {
   try {
     const res = await fetch('http://rtmp-relay:8080/stat');
     const xml = await res.text();
+    const publishers = parsePublishers(xml);
+    names.tick(publishers);
     // Simple XML parsing — extract key metrics
     const extract = (tag) => {
       const m = xml.match(new RegExp(`<${tag}>(.*?)</${tag}>`));
@@ -1089,7 +1096,7 @@ async function fetchRtmpStats() {
     const nclients = extractAll('nclients');
 
     // Check if stream is active (has a publishing client)
-    const hasStream = xml.includes('<publishing>');
+    const hasStream = publishers.length > 0;
     const streamName = extract('name');
 
     // Extract video/audio codec info
@@ -1120,7 +1127,10 @@ async function fetchRtmpStats() {
 
 // Poll RTMP stats every 10 seconds
 state.lastRtmpStats = null;
-setInterval(async () => { await fetchRtmpStats(); }, 10000);
+setInterval(async () => {
+  await fetchRtmpStats();
+  await discord.tick(state.lastRtmpStats);
+}, 10000);
 fetchRtmpStats();
 
 setInterval(async () => {
@@ -1501,6 +1511,8 @@ const scheduler = {
 };
 
 scheduler.load();
+
+const discord = createDiscord(process.env, names, { getEvents: () => scheduler.events });
 
 // Check every minute for events that should have triggered (in case cron missed)
 setInterval(() => {
@@ -1906,6 +1918,12 @@ const apiServer = http.createServer(async (req, res) => {
 
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
+  // /dashboard/discord — announcement status, what you're streaming, test message
+  if (discord.handleRoute(req, res)) return;
+
+  // /dashboard/names — the names you stream under, and which one is active
+  if (names.handleRoute(req, res)) return;
+
   // GET /status — full bridge status
   if (req.url === '/status' && req.method === 'GET') {
     res.writeHead(200);
@@ -2216,6 +2234,7 @@ console.log('');
 console.log('  State sync: ENABLED (server-side timer)');
 console.log('  Analytics:  ENABLED (auto-detect stream)');
 console.log(`  Scheduler:  ${scheduler.getUpcoming().length} upcoming events`);
+console.log(`  Discord:    ${discord.summary}`);
 console.log(`  Tasks:      ${overlayState.tasks.length} loaded`);
 console.log(`  Timer:      ${overlayState.timer.preset} preset`);
 console.log('');

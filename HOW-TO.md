@@ -20,9 +20,10 @@ Stream HQ is a self-hosted multi-platform streaming infrastructure. This guide c
 10. [Pre-Recorded Playback](#playback)
 11. [Cloud Recording](#recording)
 12. [Guest Invites](#guests)
-13. [Chat Commands](#commands)
-14. [API Reference](#api)
-15. [Troubleshooting](#troubleshooting)
+13. [Discord Announcements](#discord-announcements)
+14. [Chat Commands](#commands)
+15. [API Reference](#api)
+16. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -389,6 +390,65 @@ Guests only need a browser — no software install. They grant camera/mic access
 
 ---
 
+## Discord Announcements
+
+When you go live, StreamHQ posts one message in your Discord channel with your streamer name, what you are streaming and links to watch.
+
+### Setup
+
+1. **Make a webhook in Discord.** Open the channel's settings → **Integrations** → **Webhooks** → **New Webhook** → **Copy Webhook URL**. You need the Manage Webhooks permission.
+2. **Add it to `chat-bridge/.env` on your server.** Treat the address like a password: anyone who has it can post in your channel.
+
+```env
+DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
+STREAMER_NAME=Your streamer name
+DISCORD_WATCH_LINKS=https://www.youtube.com/@you/live,https://kick.com/you
+DISCORD_MENTION=
+```
+
+3. **Reload the settings:** `docker compose up -d --force-recreate chat-bridge`
+4. **Send a test.** Open `http://your-server:8888/`, click **NAMES** to check your name and channels, then **DISCORD** and **SEND TEST**.
+
+Links to your channels are added for you. Set `DISCORD_MENTION` to `everyone`, `here` or a role ID to ping people. Tests never ping anyone.
+
+### The Names You Stream Under
+
+If you stream under more than one name, add each one in the control page's **NAMES** panel, with its own Twitch, YouTube and Kick channels and any other links. The announcement uses the name and links you are streaming as. It never uses your Discord name.
+
+StreamHQ finds the name in this order:
+
+1. The one you picked in the **NAMES** panel. A pick lasts for one stream, then goes back to automatic.
+2. The one that matches the application in your OBS server address. With `rtmp://your-server:1935/yourname`, it matches the entry whose OBS server address name, streamer name or Twitch channel is `yourname`. Each name needs its own `application` block in `relay/nginx.conf`, with that name's stream keys.
+3. The last one used.
+
+If you stop one stream and start another under a different name, the second one gets its own announcement.
+
+Until you add a name, StreamHQ uses `STREAMER_NAME`, `TWITCH_CHANNEL` and `DISCORD_WATCH_LINKS` from `chat-bridge/.env`. After that it only uses the list, which is saved in `/recordings/streamer-names.json`.
+
+### Playing With Others
+
+Type their gamer tags in the **DISCORD** panel's **Playing with** box, separated by commas, before you go live. The message then says "**You** ft **Tag1**, **Tag2** is live!". Leave the box empty and there is no "ft". The box clears after each stream, and tags typed there never ping anyone. It takes up to 10 tags.
+
+### What It Says You Are Streaming
+
+StreamHQ uses the first of these it finds:
+
+1. The title and category you typed in the **DISCORD** panel. They are used for one stream, then cleared.
+2. The title of a scheduled stream that starts within 30 minutes of you going live.
+3. The current title and category on that name's Twitch channel. This needs `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, or `TWITCH_OAUTH_TOKEN`.
+
+If it finds nothing, the message only says that you are live.
+
+### When It Posts
+
+- About 30 seconds after your stream reaches the relay, so a quick connection test is not announced.
+- Once per stream. If your connection drops and comes back within 10 minutes, or the chat bridge restarts, it does not post again.
+- If Discord is busy or down, it tries up to 5 times. The **DISCORD** panel shows the last problem.
+
+If you are live and nothing is posted, check that `relay/nginx.conf` starts with `worker_processes 1;`. With more workers, StreamHQ often can't see your stream. After changing it, run `docker compose up -d --force-recreate rtmp-relay`. This cuts off a running stream, so do it while you are offline.
+
+---
+
 ## Chat Commands
 
 Viewers can use these commands from any platform:
@@ -444,6 +504,17 @@ Base URL: `http://your-server:9091`
 | `/analytics/session/start` | POST | Start session manually. Body: `{ "title": "..." }` |
 | `/analytics/session/end` | POST | End current session |
 | `/analytics/export/:id` | GET | Export full session data as JSON |
+
+### Discord & Streamer Names
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/dashboard/discord` | GET | Announcement status and what you're streaming |
+| `/dashboard/discord` | POST | Set what you're streaming and who with. Fields you leave out don't change. Body: `{ "title": "...", "category": "...", "guests": "tag1, tag2" }` |
+| `/dashboard/discord/test` | POST | Post a test message (once every 30 seconds) |
+| `/dashboard/names` | GET | The names you stream under, and which one is active |
+| `/dashboard/names` | POST | Replace the list. Body: `{ "names": [{ "name": "...", "twitch": "..." }] }` |
+| `/dashboard/names/active` | POST | Pick the active name. An empty `id` goes back to automatic. Body: `{ "id": "..." }` |
 
 ### Schedule
 
