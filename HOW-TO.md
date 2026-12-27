@@ -10,20 +10,21 @@ Stream HQ is a self-hosted multi-platform streaming infrastructure. This guide c
 
 1. [Quick Start (5 minutes)](#quick-start)
 2. [Architecture Overview](#architecture)
-3. [OBS Setup](#obs-setup)
-4. [Browser Studio (No OBS)](#browser-studio)
-5. [Chat System](#chat-system)
-6. [Overlays for OBS](#overlays)
-7. [Dashboard](#dashboard)
-8. [Analytics](#analytics)
-9. [Stream Scheduling](#scheduling)
-10. [Pre-Recorded Playback](#playback)
-11. [Cloud Recording](#recording)
-12. [Guest Invites](#guests)
-13. [Discord Announcements](#discord-announcements)
-14. [Chat Commands](#commands)
-15. [API Reference](#api)
-16. [Troubleshooting](#troubleshooting)
+3. [Platforms and Stream Keys](#platforms-and-stream-keys)
+4. [OBS Setup](#obs-setup)
+5. [Browser Studio (No OBS)](#browser-studio)
+6. [Chat System](#chat-system)
+7. [Overlays for OBS](#overlays)
+8. [Dashboard](#dashboard)
+9. [Analytics](#analytics)
+10. [Stream Scheduling](#scheduling)
+11. [Pre-Recorded Playback](#playback)
+12. [Cloud Recording](#recording)
+13. [Guest Invites](#guests)
+14. [Discord Announcements](#discord-announcements)
+15. [Chat Commands](#commands)
+16. [API Reference](#api)
+17. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -60,9 +61,9 @@ FACEBOOK_ENABLED=false
 INSTAGRAM_ENABLED=false
 ```
 
-### 3. Add stream keys to the RTMP relay
+### 3. Set your access token
 
-Edit `relay/nginx.conf` and add your platform stream keys in the `push` directives. This file is ignored by git so your keys stay private; never put real keys in `nginx.conf.example`.
+Put a long random password in `chat-bridge/.env` as `ACCESS_TOKEN`. You sign in with it to use the controls and the platforms page. `openssl rand -hex 24` makes a good one. Without it, the controls stay locked.
 
 ### 4. Start everything
 
@@ -70,12 +71,11 @@ Edit `relay/nginx.conf` and add your platform stream keys in the `push` directiv
 docker compose up -d
 ```
 
-### 5. Point OBS to your relay
+### 5. Add your platforms and point OBS to your relay
 
-- **Server:** `rtmp://your-server-ip:1935/live`
-- **Stream Key:** `stream`
+Open `http://your-server:8888/platforms.html`, sign in and add the name you stream under. Then paste a stream key for each platform. The page also shows the server address and the private stream key to put in OBS under Settings, Stream (Service: Custom).
 
-That's it! Your stream will be pushed to all configured platforms.
+That's it! Your stream is sent to every platform that is switched on.
 
 ---
 
@@ -126,15 +126,46 @@ OBS ──RTMP──► Relay ──push──► Twitch, YouTube, Kick, etc.
 
 ---
 
+## Platforms and Stream Keys
+
+Open `http://your-server:8888/platforms.html`. For each name you stream under you can add keys for YouTube, Twitch, Facebook, Instagram, Kick and TikTok, and switch each one on or off, also while you are live. Changing one platform doesn't touch the others.
+
+- **OBS key.** Each name has its own private key for OBS. It decides which name's platforms get the stream. OBS is refused without it.
+- **Platform keys** are saved on your server, in the `stream-keys` Docker volume, and are never shown again. To change one, paste a new one over it. While you are live, the key is also visible in the server's process list, so don't give people you don't trust a login on that server.
+- **Use https if the page is not on your own computer.** Otherwise someone on the same network could read a key as you type it.
+- **If a platform drops or refuses the stream,** its card says why and StreamHQ keeps trying.
+- **Upload.** The server sends one full copy to each platform. At 6 Mbps, six platforms need about 36 Mbps and 16 GB an hour.
+
+| Platform | What you need |
+|----------|---------------|
+| YouTube | A verified channel. Turn on Auto-start in YouTube Studio, or press Go live each time |
+| Twitch | The Primary Stream Key. Twitch takes up to 6 Mbps and wants quality at least as good as on your other platforms |
+| Facebook | An account at least 60 days old and 100 followers. Turn on the persistent stream key |
+| Instagram | A public professional account with 1,000 followers. A new key for every stream, and you press Go live on Instagram. Made for vertical video |
+| Kick | The address and key from your dashboard. Up to 8 Mbps |
+| TikTok | An account that TikTok has approved for streaming software. A new address and key for every stream |
+
+StreamHQ sends every platform the same picture, so a wide stream stays wide on Instagram and TikTok.
+
+### Moving From Keys in `relay/nginx.conf`
+
+Older setups had the keys in `relay/nginx.conf`, and they keep working with that file. To move, while you are offline:
+
+1. Set `ACCESS_TOKEN` in `chat-bridge/.env`.
+2. Replace `relay/nginx.conf` with a copy of `relay/nginx.conf.example`.
+3. Run `docker compose up -d --build --force-recreate`.
+4. Add your keys on the platforms page and put the new server address and stream key in OBS.
+
+---
+
 ## OBS Setup
 
 ### Adding the RTMP Relay
 
 1. Open OBS → Settings → Stream
 2. **Service:** Custom
-3. **Server:** `rtmp://your-server:1935/live`
-4. **Stream Key:** `stream`
-5. Click OK
+3. **Server** and **Stream Key:** copy both from `http://your-server:8888/platforms.html`
+4. Click OK
 
 ### Adding the Overlay
 
@@ -242,7 +273,7 @@ Floating bubble-style chat messages for OBS. Configurable position and timing vi
 
 ## Dashboard
 
-Open `http://your-server:8888/dashboard.html` and enter the access token (default: `streamhq-2026`).
+Open `http://your-server:8888/dashboard.html` and enter the access token (your `ACCESS_TOKEN`).
 
 ### Overview Tab
 
@@ -418,7 +449,7 @@ If you stream under more than one name, add each one in the control page's **NAM
 StreamHQ finds the name in this order:
 
 1. The one you picked in the **NAMES** panel. A pick lasts for one stream, then goes back to automatic.
-2. The one that matches the application in your OBS server address. With `rtmp://your-server:1935/yourname`, it matches the entry whose OBS server address name, streamer name or Twitch channel is `yourname`. Each name needs its own `application` block in `relay/nginx.conf`, with that name's stream keys.
+2. The one whose OBS key you are streaming with, from the platforms page. With an older `relay/nginx.conf`, it is the one that matches the application in your OBS server address: `rtmp://your-server:1935/yourname` matches the entry whose OBS server address name, streamer name or Twitch channel is `yourname`.
 3. The last one used.
 
 If you stop one stream and start another under a different name, the second one gets its own announcement.
@@ -476,6 +507,8 @@ Viewers can use these commands from any platform:
 ## API Reference
 
 Base URL: `http://your-server:9091`
+
+Every request except `/health` needs your access token: `curl -H "Authorization: Bearer YOUR_ACCESS_TOKEN" ...`
 
 ### Status & Health
 
@@ -555,9 +588,9 @@ Base URL: `http://your-server:9091`
 ### Stream not reaching platforms
 
 1. Check relay is running: `docker compose ps`
-2. Check relay stats, on the server itself: `curl http://localhost:8090/stat`. The output includes your stream keys, so don't share it or make this page public
-3. Verify stream keys in `relay/nginx.conf`
-4. Check relay logs: `docker compose logs rtmp-relay`
+2. Check relay stats, on the server itself: `curl http://localhost:8090/stat`. With keys in `relay/nginx.conf` the output includes them, so don't share it
+3. Look at the platform's card on `http://your-server:8888/platforms.html`. It says what went wrong
+4. Check the logs: `docker compose logs rtmp-relay stream-sender`
 
 ### Chat not showing up
 
@@ -636,7 +669,7 @@ docker exec chat-bridge ls -la /recordings/
 | `:8888/?obs=1` | Main overlay for OBS |
 | `:8888/chat-overlay.html` | Floating chat bubbles for OBS |
 | `:8888/chat.html` | Unified chat reader (for you) |
-| `:8888/dashboard.html` | Stream dashboard (token: `streamhq-2026`) |
+| `:8888/dashboard.html` | Stream dashboard (sign in with your `ACCESS_TOKEN`) |
 | `:8888/studio.html` | Browser-based streaming studio |
 | `:8888/guest.html?room=xxx` | Guest join page |
 | `:8888/app.html` | Landing page / user dashboard |

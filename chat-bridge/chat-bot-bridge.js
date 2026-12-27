@@ -24,6 +24,7 @@
 //   node chat-bot-bridge.js
 // ═══════════════════════════════════════════════════════════
 
+const crypto = require('crypto');
 const http = require('http');
 const WebSocket = require('ws');
 const tmi = require('tmi.js');
@@ -31,9 +32,11 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const cron = require('node-cron');
+const { createDestinations } = require('./destinations');
 const { createDiscord } = require('./discord');
 const { createStreamerNames, parsePublishers } = require('./streamer-names');
 require('dotenv').config();
+const access = require('./access');
 
 // ═══════════════════════════════════════════
 // CONFIG
@@ -71,6 +74,9 @@ const C = {
 
 // The names you stream under, and which one is active
 const names = createStreamerNames(process.env);
+
+// Where each name's stream is sent, and the stream keys
+const destinations = createDestinations(process.env, names);
 
 // ═══════════════════════════════════════════
 // ANALYTICS ENGINE
@@ -515,7 +521,8 @@ function broadcastState(extra = {}) {
   });
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  const authed = access.isAuthed(req); // Signed-out overlays can watch, not control
   console.log('📺 Overlay connected');
   overlayClients.add(ws);
 
@@ -549,6 +556,9 @@ wss.on('connection', (ws) => {
           ws.send(JSON.stringify({ type: 'relay_status', ...health }));
         });
       }
+
+      // Everything below changes state or posts to chat
+      if (!authed) return;
 
       // Overlay can send responses back to chat
       if (msg.type === 'chat_response') {
@@ -1073,7 +1083,8 @@ async function fetchRtmpStats() {
   try {
     const res = await fetch('http://rtmp-relay:8080/stat');
     const xml = await res.text();
-    const publishers = parsePublishers(xml);
+    await destinations.refresh();
+    const publishers = destinations.publishers(parsePublishers(xml));
     names.tick(publishers);
     // Simple XML parsing — extract key metrics
     const extract = (tag) => {
@@ -1117,6 +1128,7 @@ async function fetchRtmpStats() {
       video: videoWidth && videoHeight ? `${videoWidth}x${videoHeight}` : null,
       videoCodec,
       audioCodec,
+      destinations: destinations.sending(),
       checkedAt: Date.now(),
     };
     return state.lastRtmpStats;
@@ -1142,7 +1154,6 @@ setInterval(async () => {
 // STREAM RECORDER (ffmpeg)
 // ═══════════════════════════════════════════
 const RECORDINGS_DIR = process.env.RECORDINGS_DIR || '/recordings';
-const RTMP_SOURCE = process.env.RTMP_SOURCE || 'rtmp://rtmp-relay/live/stream';
 const MAX_RECORDING_AGE_DAYS = parseInt(process.env.MAX_RECORDING_AGE_DAYS || '7');
 
 const recorder = {
@@ -1165,7 +1176,7 @@ const recorder = {
       // -f segment + segment_time = hourly segments for crash safety
       const segmentPath = path.join(RECORDINGS_DIR, `stream-${timestamp}-%03d.mp4`);
       this.process = spawn('ffmpeg', [
-        '-i', RTMP_SOURCE,
+        '-i', destinations.recordFrom(),
         '-c', 'copy',
         '-movflags', '+faststart',
         '-f', 'segment',
@@ -1594,7 +1605,7 @@ const playback = {
       '-i', filepath,
       '-c', 'copy',            // No transcoding
       '-f', 'flv',
-      RTMP_SOURCE,
+      destinations.publishTo(),
     ], { stdio: ['pipe', 'pipe', 'pipe'] });
 
     this.process.stderr.on('data', (data) => {
@@ -1693,7 +1704,7 @@ const studio = {
       '-b:a', '128k',
       '-ar', '44100',
       '-f', 'flv',
-      RTMP_SOURCE,
+      destinations.publishTo(),
     ], { stdio: ['pipe', 'pipe', 'pipe'] });
 
     this.streaming = true;
@@ -1754,7 +1765,7 @@ const studio = {
 
   // ── Room management for guest invites ──
   createRoom(hostWs) {
-    const roomId = Math.random().toString(36).slice(2, 8);
+    const roomId = crypto.randomBytes(12).toString('hex'); // The invite link is a guest's only credential
     this.rooms[roomId] = {
       host: hostWs,
       guests: [],
@@ -1812,7 +1823,9 @@ const studioWss = new WebSocket.Server({ noServer: true });
 
 studioWss.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://localhost');
-  const role = url.searchParams.get('role') || 'host'; // 'host' or 'guest'
+  const authed = access.isAuthed(req);
+  // Only a signed-in user can host. Everyone else is a guest.
+  const role = authed ? (url.searchParams.get('role') || 'host') : 'guest';
   const roomId = url.searchParams.get('room') || null;
 
   let currentRoom = null;
@@ -1821,13 +1834,21 @@ studioWss.on('connection', (ws, req) => {
   ws.on('message', (data, isBinary) => {
     if (isBinary) {
       // Binary = media chunk from browser MediaRecorder
-      studio.writeChunk(data);
+      if (authed) studio.writeChunk(data);
       return;
     }
 
     // Text = control messages
     try {
       const msg = JSON.parse(data.toString());
+
+      // Guests can only join a room and signal inside the room they joined
+      if (!authed) {
+        if (msg.type === 'signal') {
+          if (!guestId) return;
+          msg.roomId = currentRoom;
+        } else if (msg.type !== 'join_room' || guestId) return;
+      }
 
       if (msg.type === 'start_stream') {
         const result = studio.startStream();
@@ -1918,11 +1939,25 @@ const apiServer = http.createServer(async (req, res) => {
 
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
+  if (access.handleRoute(req, res)) return;
+
+  // GET /health — open, for the Docker health check
+  const authed = access.isAuthed(req);
+  const isPublic = req.method === 'GET' && req.url === '/health';
+  if (!authed && !isPublic) {
+    res.writeHead(401);
+    res.end(JSON.stringify({ error: 'Sign in required' }));
+    return;
+  }
+
   // /dashboard/discord — announcement status, what you're streaming, test message
   if (discord.handleRoute(req, res)) return;
 
   // /dashboard/names — the names you stream under, and which one is active
   if (names.handleRoute(req, res)) return;
+
+  // /dashboard/destinations — platforms and stream keys for each name
+  if (destinations.handleRoute(req, res)) return;
 
   // GET /status — full bridge status
   if (req.url === '/status' && req.method === 'GET') {
@@ -2200,6 +2235,11 @@ const apiServer = http.createServer(async (req, res) => {
 
 // Handle WebSocket upgrade for studio connections on the API server
 apiServer.on('upgrade', (req, socket, head) => {
+  // Studio guests join with an invite link, so /studio checks access per message
+  if (!access.isAuthed(req) && !/^\/studio(\?|$)/.test(req.url || '')) {
+    socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    return;
+  }
   if (req.url && req.url.startsWith('/studio')) {
     studioWss.handleUpgrade(req, socket, head, (ws) => {
       studioWss.emit('connection', ws, req);

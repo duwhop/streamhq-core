@@ -11,28 +11,21 @@ rtmp {
     server {
         listen 1935;
         chunk_size 4096;
-        max_connections 10;
+        max_connections 64; # Your stream, one per platform it is sent to, and recording
+        access_log off;      # It would list the private OBS keys
+        notify_method get;
 
         application live {
             live on;
             record off;
 
-            # ── Uncomment and add your stream keys ──
-
-            # YouTube: Get key from YouTube Studio → Go Live → Stream Key
-            # push rtmp://a.rtmp.youtube.com/live2/YOUR_YOUTUBE_KEY;
-
-            # Twitch: Dashboard → Settings → Stream → Primary Stream Key
-            # push rtmp://live.twitch.tv/app/YOUR_TWITCH_KEY;
-
-            # Facebook (requires stunnel for TLS)
-            # push rtmps://live-api-s.facebook.com:443/rtmp/YOUR_FB_KEY;
-
-            # Kick
-            # push rtmp://fa723fc1b171.global-contribute.live-video.net/app/YOUR_KICK_KEY;
-
-            # Instagram (requires stunnel for TLS)
-            # push rtmps://live-upload.instagram.com:443/rtmp/YOUR_IG_KEY;
+            # No stream keys go in this file. Add them on the platforms page
+            # (overlay port, /platforms.html). The stream sender then picks up
+            # the stream here and sends it to each platform.
+            #
+            # OBS must use the private key from that page, or it is refused.
+            on_publish http://127.0.0.1:8080/relay-hook;
+            on_play http://127.0.0.1:8080/relay-hook;
         }
     }
 }
@@ -41,15 +34,28 @@ http {
     server {
         listen 8080;
 
-        # Lists every push target, including its stream key.
         # Keep it private: no public port, no proxy, no CORS header.
         location /stat {
+            access_log off;
             rtmp_stat all;
             rtmp_stat_stylesheet stat.xsl;
         }
 
         location /stat.xsl {
             root /usr/local/nginx/html;
+        }
+
+        # Asks the stream sender whether a stream may start. Looked up on each
+        # request, so the relay also starts when the sender is down.
+        location = /relay-hook {
+            allow 127.0.0.1;
+            deny all;
+            access_log off;
+            error_log /dev/null; # Both logs would list the private OBS keys
+            resolver 127.0.0.11 valid=5s;
+            set $sender stream-sender:9092;
+            proxy_pass http://$sender/hook?$args;
+            proxy_redirect off;
         }
 
         location /health {

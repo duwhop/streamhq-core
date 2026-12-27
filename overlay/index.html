@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Stream HQ — Overlay</title>
+  <script src="/auth/guard.js"></script>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: transparent; overflow: hidden; }
@@ -214,7 +215,7 @@
     ];
 
     function NamesPanel({ color }) {
-      const url = `http://${location.hostname}:9091/dashboard/names`;
+      const url = '/dashboard/names';
       const [info, setInfo] = useState(null);
       const [editId, setEditId] = useState(null); // An id, "new" or null
       const [edits, setEdits] = useState({});
@@ -300,7 +301,7 @@
 
     // What you're streaming, for the Discord announcement
     function DiscordPanel({ color }) {
-      const url = `http://${location.hostname}:9091/dashboard/discord`;
+      const url = '/dashboard/discord';
       const [info, setInfo] = useState(null);
       const [edits, setEdits] = useState({}); // Only what was typed here and not saved yet
       const [note, setNote] = useState("");
@@ -881,8 +882,9 @@
               </div>
               {isCtrl && (
                 <div style={{display:"flex",gap:3,flexWrap:"wrap"}}>
-                  <button onClick={async()=>{try{const url=`http://${location.hostname}:9091/recording/${isRecording?'stop':'start'}`;await fetch(url,{method:'POST'});}catch(e){console.error('[Rec]',e);}}} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",border:isRecording?"1px solid #ef444444":"1px solid #1e293b",background:isRecording?"#ef444412":"transparent",color:isRecording?"#ef4444":"#64748b"}}>{isRecording?"\u25CF STOP":"\u25CB REC"}</button>
+                  <button onClick={async()=>{try{await fetch(`/recording/${isRecording?'stop':'start'}`,{method:'POST'});}catch(e){console.error('[Rec]',e);}}} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",border:isRecording?"1px solid #ef444444":"1px solid #1e293b",background:isRecording?"#ef444412":"transparent",color:isRecording?"#ef4444":"#64748b"}}>{isRecording?"\u25CF STOP":"\u25CB REC"}</button>
                   <button onClick={()=>{setObsMode(!obsMode);}} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",border:obsMode?"1px solid #00f0ff44":"1px solid #1e293b",background:obsMode?"#00f0ff12":"transparent",color:obsMode?"#00f0ff":"#64748b"}}>{obsMode?"\u25C9 OBS":"\u25CB OBS"}</button>
+                  <a href="/platforms.html" style={{padding:"3px 7px",borderRadius:5,fontSize:8,letterSpacing:".06em",textDecoration:"none",border:"1px solid #1e293b",color:"#64748b"}}>PLATFORMS</a>
                   {["size","widgets","timer","commands","music","names","discord"].map(p=>(
                     <button key={p} onClick={()=>setShowPanel(showPanel===p?"none":p)} style={{padding:"3px 7px",borderRadius:5,fontSize:8,fontFamily:"inherit",cursor:"pointer",letterSpacing:".06em",textTransform:"uppercase",border:showPanel===p?`1px solid ${phaseColor}44`:"1px solid #1e293b",background:showPanel===p?phaseColor+"12":"transparent",color:showPanel===p?phaseColor:"#64748b"}}>{p}</button>
                   ))}
