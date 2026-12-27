@@ -31,6 +31,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const cron = require('node-cron');
+const { createStreamerNames, parsePublishers } = require('./streamer-names');
 require('dotenv').config();
 
 // ═══════════════════════════════════════════
@@ -66,6 +67,9 @@ const C = {
   instagramPageToken: process.env.INSTAGRAM_PAGE_ACCESS_TOKEN || '',
   instagramLiveMediaId: process.env.INSTAGRAM_LIVE_MEDIA_ID || '',
 };
+
+// The names you stream under, and which one is active
+const names = createStreamerNames(process.env);
 
 // ═══════════════════════════════════════════
 // ANALYTICS ENGINE
@@ -1068,6 +1072,7 @@ async function fetchRtmpStats() {
   try {
     const res = await fetch('http://rtmp-relay:8080/stat');
     const xml = await res.text();
+    names.tick(parsePublishers(xml));
     // Simple XML parsing — extract key metrics
     const extract = (tag) => {
       const m = xml.match(new RegExp(`<${tag}>(.*?)</${tag}>`));
@@ -1905,6 +1910,9 @@ const apiServer = http.createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
 
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+  // /dashboard/names — the list of names and the active one
+  if (names.handleRoute(req, res)) return;
 
   // GET /status — full bridge status
   if (req.url === '/status' && req.method === 'GET') {
