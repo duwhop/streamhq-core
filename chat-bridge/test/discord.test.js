@@ -1,0 +1,228 @@
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createDiscord, parsePublisher, configFromEnv, buildMessage } = require('../discord');
+
+const WEBHOOK = 'https://discord.com/api/webhooks/123/secret-token';
+const MINUTE = 60_000;
+let clock;
+let env;
+
+beforeEach(() => {
+  clock = 1_800_000_000_000;
+  env = {
+    DISCORD_WEBHOOK_URL: WEBHOOK,
+    TWITCH_ENABLED: 'true',
+    TWITCH_CHANNEL: 'some_streamer',
+    ANALYTICS_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'discord-')),
+  };
+});
+
+const answer = (status, body = {}) => ({ ok: status < 300, status, headers: new Headers(), json: async () => body });
+
+/** A pretend stream, Discord and clock. `replies` are Discord's answers in order, then 200s. */
+function setup({ replies = [], events = [], twitch } = {}) {
+  const posts = [];
+  const fetchImpl = async (url, options) => {
+    if (url.startsWith('https://discord.com/')) {
+      posts.push({ url, body: JSON.parse(options.body) });
+      const reply = replies.shift() ?? answer(200);
+      if (reply instanceof Error) throw reply;
+      return reply;
+    }
+    assert.ok(twitch, `unexpected request to ${new URL(url).hostname}`);
+    return twitch(url, options);
+  };
+  const start = () => createDiscord(env, { fetchImpl, now: () => clock, getEvents: () => events });
+  let discord = start();
+  let startedAt = null;
+  return {
+    posts,
+    get discord() { return discord; },
+    restart() { discord = start(); },
+    async run(live, ms) {
+      if (!live) startedAt = null;
+      else startedAt ??= clock;
+      for (const end = clock + ms; clock < end;) {
+        clock += 10_000;
+        await discord.tick({ live, publishingForMs: live ? clock - startedAt : 0, checkedAt: clock });
+      }
+    },
+  };
+}
+
+test('reads the relay page of a live and an idle stream', () => {
+  const client = (time, extra) => `<client><id>1</id><address>10.0.0.1</address><time>${time}</time>${extra}<active/></client>`;
+  const page = (inner) => `<rtmp><server><application><name>live</name><live>${inner}<nclients>2</nclients></live></application></server></rtmp>`;
+  const xml = page(`<stream><name>stream</name><time>99000</time>${client(5000, '')}${client(42000, '<publishing/>')}<publishing/><active/></stream>`);
+  assert.deepEqual(parsePublisher(xml), { live: true, publishingForMs: 42000 });
+  assert.deepEqual(parsePublisher(page('')), { live: false, publishingForMs: 0 });
+});
+
+test('announces a stream once, with the typed title and category', async () => {
+  const s = setup();
+  s.discord.setInfo({ title: 'Building a robot', category: 'Science' });
+  await s.run(true, 60 * MINUTE);
+  assert.equal(s.posts.length, 1);
+  const { url, body } = s.posts[0];
+  assert.equal(new URL(url).searchParams.get('wait'), 'true');
+  assert.equal(body.content, '🔴 **some\\_streamer** is live!');
+  assert.equal(body.embeds[0].title, 'Building a robot');
+  assert.equal(body.embeds[0].description, 'Streaming **Science**');
+  assert.match(body.embeds[0].fields[0].value, /\[Twitch\]\(https:\/\/www\.twitch\.tv\/some_streamer\)/);
+  assert.deepEqual(body.allowed_mentions, { parse: [] });
+});
+
+test('uses the streamer name set in StreamHQ, and keeps it for later streams', async () => {
+  env.STREAMER_NAME = 'From Env';
+  const s = setup();
+  assert.equal(s.discord.status().streamerName, 'From Env');
+  s.discord.setInfo({ streamerName: 'Stage Name', title: 'First' });
+  await s.run(true, 5 * MINUTE);
+  s.restart();
+  await s.run(false, 15 * MINUTE);
+  await s.run(true, 5 * MINUTE);
+  assert.deepEqual(s.posts.map((p) => p.body.content), Array(2).fill('🔴 **Stage Name** is live!'));
+  s.discord.setInfo({ streamerName: '' });
+  assert.equal(s.discord.status().streamerName, 'From Env');
+});
+
+test('ignores a connection that only lasts a moment', async () => {
+  const s = setup();
+  await s.run(true, 10_000);
+  await s.run(false, MINUTE);
+  assert.equal(s.posts.length, 0);
+});
+
+test('does not announce again after a dropped connection, but does for the next stream', async () => {
+  const s = setup();
+  s.discord.setInfo({ title: 'First' });
+  await s.run(true, 5 * MINUTE);
+  await s.run(false, 8 * MINUTE);
+  await s.run(true, 5 * MINUTE);
+  assert.equal(s.posts.length, 1);
+  await s.run(false, 11 * MINUTE);
+  await s.run(true, 5 * MINUTE);
+  assert.equal(s.posts.length, 2);
+  assert.equal(s.posts[1].body.embeds[0].title, undefined, 'the old title is not reused');
+});
+
+test('keeps a title typed soon after the previous stream ended', async () => {
+  const s = setup();
+  await s.run(true, 5 * MINUTE);
+  await s.run(false, 2 * MINUTE);
+  s.discord.setInfo({ title: 'Second' });
+  await s.run(false, 20 * MINUTE);
+  await s.run(true, 5 * MINUTE);
+  assert.equal(s.posts[1].body.embeds[0].title, 'Second');
+});
+
+test('restarting the bridge mid-stream does not announce again', async () => {
+  const s = setup();
+  await s.run(true, 5 * MINUTE);
+  clock += 30 * MINUTE; // The bridge was down, the stream was not
+  s.restart();
+  await s.run(true, 5 * MINUTE);
+  assert.equal(s.posts.length, 1);
+});
+
+test('an unreachable relay is not treated as the end of the stream', async () => {
+  const s = setup();
+  await s.run(true, 5 * MINUTE);
+  const stale = { live: true, publishingForMs: 0, checkedAt: clock };
+  for (let i = 0; i < 90; i++) { clock += 10_000; await s.discord.tick(stale); }
+  assert.equal(s.posts.length, 1);
+  assert.equal(s.discord.status().announced, true);
+});
+
+test('uses the scheduled title when none was typed', async () => {
+  const s = setup({ events: [
+    { title: 'Cancelled', startTime: clock, status: 'cancelled' },
+    { title: 'Tomorrow', startTime: clock + 1440 * MINUTE, status: 'scheduled' },
+    { title: 'Weekly build', startTime: clock + 10 * MINUTE, status: 'scheduled' },
+  ] });
+  await s.run(true, MINUTE);
+  assert.equal(s.posts[0].body.embeds[0].title, 'Weekly build');
+});
+
+test('falls back to the Twitch title and category', async () => {
+  for (const auth of [{ TWITCH_CLIENT_ID: 'app', TWITCH_CLIENT_SECRET: 'shh' }, { TWITCH_OAUTH_TOKEN: 'oauth:bot' }]) {
+    env = { ...env, ANALYTICS_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'discord-')), ...auth };
+    const s = setup({ twitch: async (url, { headers = {} }) => {
+      if (url.endsWith('/oauth2/token')) return answer(200, { access_token: 'app-token' });
+      if (url.endsWith('/oauth2/validate')) { assert.equal(headers.Authorization, 'OAuth bot'); return answer(200, { client_id: 'app' }); }
+      assert.equal(headers['Client-Id'], 'app');
+      if (url.includes('/helix/users?login=some_streamer')) return answer(200, { data: [{ id: '77' }] });
+      if (url.endsWith('/helix/channels?broadcaster_id=77')) return answer(200, { data: [{ title: 'From Twitch', game_name: 'Chess' }] });
+      return answer(404);
+    } });
+    await s.run(true, MINUTE);
+    assert.equal(s.posts[0].body.embeds[0].title, 'From Twitch');
+    assert.equal(s.posts[0].body.embeds[0].description, 'Streaming **Chess**');
+    env = { ...env, TWITCH_CLIENT_ID: '', TWITCH_CLIENT_SECRET: '' };
+  }
+});
+
+test('still announces when Twitch is down', async () => {
+  env.TWITCH_OAUTH_TOKEN = 'bot';
+  const s = setup({ twitch: async () => answer(500) });
+  await s.run(true, MINUTE);
+  assert.equal(s.posts.length, 1);
+});
+
+test('tries again when Discord is busy or down, and then stops', async () => {
+  const s = setup({ replies: [answer(429, { retry_after: 45 }), answer(503), new TypeError('fetch failed')] });
+  await s.run(true, 30_000);
+  assert.equal(s.posts.length, 1);
+  await s.run(true, 30_000);
+  assert.equal(s.posts.length, 1, 'waits as long as Discord asked');
+  await s.run(true, 20 * MINUTE);
+  assert.equal(s.posts.length, 4);
+  assert.equal(s.discord.status().lastResult.ok, true);
+
+  env.ANALYTICS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'discord-'));
+  const down = setup({ replies: Array.from({ length: 20 }, () => answer(500)) });
+  await down.run(true, 120 * MINUTE);
+  assert.equal(down.posts.length, 5);
+});
+
+test('does not post twice after a timeout, and stops using a deleted webhook', async () => {
+  const slow = setup({ replies: [Object.assign(new Error('late'), { name: 'TimeoutError' })] });
+  await slow.run(true, 30 * MINUTE);
+  assert.equal(slow.posts.length, 1);
+
+  env.ANALYTICS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'discord-'));
+  const gone = setup({ replies: [answer(404)] });
+  await gone.run(true, 5 * MINUTE);
+  await gone.run(false, 15 * MINUTE);
+  await gone.run(true, 5 * MINUTE);
+  assert.equal(gone.posts.length, 1);
+});
+
+test('does nothing without a webhook', async () => {
+  env.DISCORD_WEBHOOK_URL = '';
+  const s = setup();
+  await s.run(true, 5 * MINUTE);
+  assert.equal(s.posts.length, 0);
+  assert.equal(s.discord.status().configured, false);
+});
+
+test('checks the settings and never shows the webhook address', () => {
+  for (const bad of ['http://discord.com/api/webhooks/1/a', 'https://discord.com.evil.example/api/webhooks/1/a', 'https://example.com/api/webhooks/1/a', 'nonsense']) {
+    const config = configFromEnv({ ...env, DISCORD_WEBHOOK_URL: bad });
+    assert.equal(config.webhookUrl, null);
+    assert.equal(config.problems.length, 1);
+  }
+  assert.ok(configFromEnv({ ...env, DISCORD_WEBHOOK_URL: `${WEBHOOK}?thread_id=9` }).webhookUrl.includes('thread_id=9'));
+  assert.ok(!JSON.stringify(setup().discord.status()).includes('secret-token'));
+});
+
+test('only pings who was asked for', () => {
+  const message = (mention) => buildMessage(configFromEnv({ ...env, DISCORD_MENTION: mention }), { title: '@everyone hi' });
+  assert.deepEqual(message('').allowed_mentions, { parse: [] });
+  assert.deepEqual(message('42').allowed_mentions, { parse: [], roles: ['42'] });
+  assert.match(message('42').content, /^<@&42> /);
+  assert.deepEqual(message('here').allowed_mentions, { parse: ['everyone'] });
+});

@@ -31,6 +31,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const cron = require('node-cron');
+const { createDiscord, parsePublisher } = require('./discord');
 require('dotenv').config();
 
 // ═══════════════════════════════════════════
@@ -1089,7 +1090,7 @@ async function fetchRtmpStats() {
     const nclients = extractAll('nclients');
 
     // Check if stream is active (has a publishing client)
-    const hasStream = xml.includes('<publishing>');
+    const { live: hasStream, publishingForMs } = parsePublisher(xml);
     const streamName = extract('name');
 
     // Extract video/audio codec info
@@ -1100,6 +1101,7 @@ async function fetchRtmpStats() {
 
     state.lastRtmpStats = {
       live: hasStream,
+      publishingForMs,
       streamName,
       bwIn: bwIn ? parseInt(bwIn) : 0,        // bits/sec inbound
       bwOut: bwOut ? parseInt(bwOut) : 0,       // bits/sec outbound
@@ -1120,7 +1122,10 @@ async function fetchRtmpStats() {
 
 // Poll RTMP stats every 10 seconds
 state.lastRtmpStats = null;
-setInterval(async () => { await fetchRtmpStats(); }, 10000);
+setInterval(async () => {
+  await fetchRtmpStats();
+  await discord.tick(state.lastRtmpStats);
+}, 10000);
 fetchRtmpStats();
 
 setInterval(async () => {
@@ -1501,6 +1506,8 @@ const scheduler = {
 };
 
 scheduler.load();
+
+const discord = createDiscord(process.env, { getEvents: () => scheduler.events });
 
 // Check every minute for events that should have triggered (in case cron missed)
 setInterval(() => {
@@ -1906,6 +1913,9 @@ const apiServer = http.createServer(async (req, res) => {
 
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
+  // /dashboard/discord — announcement status, what you're streaming, test message
+  if (discord.handleRoute(req, res)) return;
+
   // GET /status — full bridge status
   if (req.url === '/status' && req.method === 'GET') {
     res.writeHead(200);
@@ -2216,6 +2226,7 @@ console.log('');
 console.log('  State sync: ENABLED (server-side timer)');
 console.log('  Analytics:  ENABLED (auto-detect stream)');
 console.log(`  Scheduler:  ${scheduler.getUpcoming().length} upcoming events`);
+console.log(`  Discord:    ${discord.summary}`);
 console.log(`  Tasks:      ${overlayState.tasks.length} loaded`);
 console.log(`  Timer:      ${overlayState.timer.preset} preset`);
 console.log('');
