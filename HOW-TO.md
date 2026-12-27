@@ -407,13 +407,23 @@ DISCORD_MENTION=
 ```
 
 3. **Reload the settings:** `docker compose up -d --force-recreate chat-bridge`
-4. **Send a test.** Open `http://your-server:8888/`, click **DISCORD**, check your streamer name, then **SEND TEST**.
+4. **Send a test.** Open `http://your-server:8888/`, click **NAMES** to check your name and channels, then **DISCORD** and **SEND TEST**.
 
-Your Twitch link is added for you when `TWITCH_ENABLED=true`. Set `DISCORD_MENTION` to `everyone`, `here` or a role ID to ping people. Tests never ping anyone.
+Links to your channels are added for you. Set `DISCORD_MENTION` to `everyone`, `here` or a role ID to ping people. Tests never ping anyone.
 
-### Your Streamer Name
+### The Names You Stream Under
 
-The message uses the streamer name you set in StreamHQ. It never uses your Discord name. Type it once in the control page's **DISCORD** panel and it stays until you change it. If that is empty, StreamHQ uses `STREAMER_NAME` from `chat-bridge/.env`, then your Twitch channel name.
+If you stream under more than one name, add each one in the control page's **NAMES** panel, with its own Twitch, YouTube and Kick channels and any other links. The announcement uses the name and links you are streaming as. It never uses your Discord name.
+
+StreamHQ finds the name in this order:
+
+1. The one you picked in the **NAMES** panel. A pick lasts for one stream, then goes back to automatic.
+2. The one that matches the application in your OBS server address. With `rtmp://your-server:1935/yourname`, it matches the entry whose OBS server address name, streamer name or Twitch channel is `yourname`. Each name needs its own `application` block in `relay/nginx.conf`, with that name's stream keys.
+3. The last one used.
+
+If you stop one stream and start another under a different name, the second one gets its own announcement.
+
+Until you add a name, StreamHQ uses `STREAMER_NAME`, `TWITCH_CHANNEL` and `DISCORD_WATCH_LINKS` from `chat-bridge/.env`. After that it only uses the list, which is saved in `/recordings/streamer-names.json`.
 
 ### Playing With Others
 
@@ -425,7 +435,7 @@ StreamHQ uses the first of these it finds:
 
 1. The title and category you typed in the **DISCORD** panel. They are used for one stream, then cleared.
 2. The title of a scheduled stream that starts within 30 minutes of you going live.
-3. Your current title and category on Twitch. This needs `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, or `TWITCH_OAUTH_TOKEN`.
+3. The current title and category on that name's Twitch channel. This needs `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, or `TWITCH_OAUTH_TOKEN`.
 
 If it finds nothing, the message only says that you are live.
 
@@ -495,13 +505,16 @@ Base URL: `http://your-server:9091`
 | `/analytics/session/end` | POST | End current session |
 | `/analytics/export/:id` | GET | Export full session data as JSON |
 
-### Discord
+### Discord & Streamer Names
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/dashboard/discord` | GET | Announcement status and what you're streaming |
-| `/dashboard/discord` | POST | Set your streamer name, what you're streaming and who with. Fields you leave out don't change. Body: `{ "streamerName": "...", "title": "...", "category": "...", "guests": "tag1, tag2" }` |
+| `/dashboard/discord` | POST | Set what you're streaming and who with. Fields you leave out don't change. Body: `{ "title": "...", "category": "...", "guests": "tag1, tag2" }` |
 | `/dashboard/discord/test` | POST | Post a test message (once every 30 seconds) |
+| `/dashboard/names` | GET | The names you stream under, and which one is active |
+| `/dashboard/names` | POST | Replace the list. Body: `{ "names": [{ "name": "...", "twitch": "..." }] }` |
+| `/dashboard/names/active` | POST | Pick the active name. An empty `id` goes back to automatic. Body: `{ "id": "..." }` |
 
 ### Schedule
 

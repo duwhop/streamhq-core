@@ -4,8 +4,8 @@
 // Posts one message to a Discord channel when a stream starts,
 // saying who is live, what they are streaming and where to watch.
 //
-// Who is live is the streamer name typed in the control page, or else
-// STREAMER_NAME, or else the Twitch channel. It is never a Discord name.
+// Who is live, and the links, come from the active entry in
+// streamer-names.js. It is never a Discord name.
 //
 // What they are streaming comes from, in this order:
 //   1. The title and category typed in the control page
@@ -18,6 +18,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { cleanText } = require('./streamer-names');
 
 const CONFIRM_MS = 20_000;           // How long a stream must be up before it is announced
 const REJOIN_MS = 10 * 60_000;       // A stream that comes back within this is the same stream
@@ -26,7 +27,6 @@ const SAVE_EVERY_MS = 60_000;
 const STALE_STATS_MS = 30_000;
 const TEST_COOLDOWN_MS = 30_000;
 const MAX_ATTEMPTS = 5;
-const NAME_MAX = 80;
 const GUESTS_MAX = 10;
 const GUEST_MAX = 40;
 const TITLE_MAX = 140;
@@ -38,11 +38,6 @@ const SITE_NAMES = {
 };
 
 // ── Text ─────────────────────────────────────
-
-function cleanText(value, max) {
-  const text = typeof value === 'string' ? value : '';
-  return Array.from(text.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
-}
 
 const escapeMarkdown = (text) => text.replace(/[\\*_~`|>#[\]()]/g, '\\$&');
 
@@ -79,6 +74,18 @@ function parseLink(value) {
   } catch { return null; }
 }
 
+/** Where to watch the streamer: their channels, then any other links. */
+function watchLinks({ twitch, youtube, kick, links }) {
+  const addresses = [
+    twitch && `https://www.twitch.tv/${twitch}`,
+    youtube && `https://www.youtube.com/${youtube.startsWith('@') ? '' : 'channel/'}${youtube}/live`,
+    kick && `https://kick.com/${kick}`,
+    ...links,
+  ];
+  const found = new Map(addresses.filter(Boolean).map(parseLink).filter(Boolean).map((link) => [link.url, link]));
+  return [...found.values()];
+}
+
 function parseMention(value) {
   if (value === 'everyone' || value === 'here') return { text: `@${value} `, allowed: { parse: ['everyone'] } };
   if (/^\d+$/.test(value)) return { text: `<@&${value}> `, allowed: { parse: [], roles: [value] } };
@@ -87,8 +94,6 @@ function parseMention(value) {
 
 function configFromEnv(env) {
   const get = (key) => (env[key] || '').trim();
-  const channel = get('TWITCH_CHANNEL').replace(/^#/, '');
-  const twitchChannel = channel === 'your_twitch_channel' ? '' : channel;
   const problems = [];
 
   const webhookUrl = get('DISCORD_WEBHOOK_URL') ? parseWebhookUrl(get('DISCORD_WEBHOOK_URL')) : null;
@@ -97,22 +102,15 @@ function configFromEnv(env) {
   const mention = get('DISCORD_MENTION').replace(/^@/, '');
   if (mention && !/^(?:everyone|here|\d+)$/.test(mention)) problems.push('DISCORD_MENTION must be everyone, here or a role ID');
 
-  const links = [];
-  if (twitchChannel && get('TWITCH_ENABLED') === 'true') links.push(parseLink(`https://www.twitch.tv/${encodeURIComponent(twitchChannel)}`));
-  for (const value of get('DISCORD_WATCH_LINKS').split(',').map((s) => s.trim()).filter(Boolean)) {
-    const link = parseLink(value);
-    if (!link) problems.push('DISCORD_WATCH_LINKS must be full addresses, separated by commas');
-    else if (!links.some((l) => l.url === link.url)) links.push(link);
+  if (!get('DISCORD_WATCH_LINKS').split(',').map((s) => s.trim()).filter(Boolean).every(parseLink)) {
+    problems.push('DISCORD_WATCH_LINKS must be full addresses, separated by commas');
   }
 
   return {
     webhookUrl,
-    problems: [...new Set(problems)],
-    streamerName: cleanText(get('STREAMER_NAME') || twitchChannel, NAME_MAX),
+    problems,
     mention: parseMention(mention),
-    links,
     twitch: {
-      channel: twitchChannel.toLowerCase(),
       clientId: get('TWITCH_CLIENT_ID'),
       clientSecret: get('TWITCH_CLIENT_SECRET'),
       chatToken: get('TWITCH_OAUTH_TOKEN').replace(/^oauth:/, ''),
@@ -123,7 +121,7 @@ function configFromEnv(env) {
 
 // ── Twitch title and category ────────────────
 
-async function fetchTwitchInfo({ channel, clientId, clientSecret, chatToken }, fetchImpl) {
+async function fetchTwitchInfo(channel, { clientId, clientSecret, chatToken }, fetchImpl) {
   if (!channel) return null;
   const getJson = async (url, options = {}) => {
     const res = await fetchImpl(url, { ...options, signal: AbortSignal.timeout(5000) });
@@ -152,16 +150,17 @@ async function fetchTwitchInfo({ channel, clientId, clientSecret, chatToken }, f
 
 // ── Message ──────────────────────────────────
 
-function buildMessage(config, { streamerName = config.streamerName, guests = [], title, category, startedAt, test }) {
+function buildMessage(config, { streamer, guests = [], title, category, startedAt, test }) {
   const featuring = guests.length ? ` ft ${guests.map((g) => `**${escapeName(g)}**`).join(', ')}` : '';
-  const who = `**${escapeName(streamerName) || 'The stream'}**${featuring}`;
+  const who = `**${escapeName(streamer.name) || 'The stream'}**${featuring}`;
   const embed = { color: 0xef4444 };
   if (title) embed.title = escapeMarkdown(title).slice(0, 256);
   if (category) embed.description = `Streaming **${escapeMarkdown(category)}**`;
-  if (config.links.length) {
-    if (title) embed.url = config.links[0].url;
+  const links = watchLinks(streamer);
+  if (links.length) {
+    if (title) embed.url = links[0].url;
     let watch = '';
-    for (const { label, url } of config.links) {
+    for (const { label, url } of links) {
       const next = `${watch}${watch ? ' · ' : ''}[${label}](${url})`;
       if (next.length <= 1024) watch = next;
     }
@@ -181,13 +180,13 @@ function buildMessage(config, { streamerName = config.streamerName, guests = [],
 
 // ── Announcer ────────────────────────────────
 
-/** `getEvents` returns the scheduler's events. `fetchImpl` and `now` are replaced in tests. */
-function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Date.now } = {}) {
+/** `names` is from createStreamerNames. `getEvents` returns the scheduler's events. `fetchImpl` and `now` are replaced in tests. */
+function createDiscord(env, names, { getEvents = () => [], fetchImpl = fetch, now = Date.now } = {}) {
   const config = configFromEnv(env);
   config.problems.forEach((p) => console.error(`[Discord] ${p}`));
 
   // Kept on disk, so restarting the bridge mid-stream doesn't announce it again
-  let saved = { open: false, done: false, lastLiveAt: 0, streamerName: '', title: '', category: '', guests: [], setAt: {} };
+  let saved = { open: false, done: false, lastLiveAt: 0, app: '', title: '', category: '', guests: [], setAt: {} };
   let lastSave = 0;
   let live = false;
   let attempts = 0;
@@ -221,9 +220,6 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
     saved.done = false;
     save();
   }
-
-  // The name typed in the control page wins over the one in .env, and stays until it is changed
-  const streamerName = () => saved.streamerName || config.streamerName;
 
   function report(ok, message) {
     lastResult = { ok, message, at: now() };
@@ -264,6 +260,7 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
   }
 
   async function streamInfo(startedAt) {
+    const streamer = names.active().entry;
     let { title, category } = saved;
     if (!title) {
       const event = getEvents()
@@ -273,28 +270,31 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
     }
     if (!title || !category) {
       try {
-        const twitch = await fetchTwitchInfo(config.twitch, fetchImpl);
+        const twitch = await fetchTwitchInfo(streamer.twitch, config.twitch, fetchImpl);
         title = title || twitch?.title || '';
         category = category || twitch?.category || '';
       } catch (e) { console.warn('[Discord] Could not get the title from Twitch:', e.message); }
     }
-    return { streamerName: streamerName(), guests: saved.guests, title, category };
+    return { streamer, guests: saved.guests, title, category };
   }
 
-  /** Call after every relay check. */
+  /** Call after every relay check, once `names` has had its own tick. */
   async function tick(stats) {
     const t = now();
     if (!stats || t - stats.checkedAt > STALE_STATS_MS) return; // Relay unreachable: we don't know
-    live = stats.live;
+    const publisher = names.publisher();
+    live = !!publisher;
 
     if (!live) {
       if (saved.open && t - saved.lastLiveAt > REJOIN_MS) finishStream();
       return;
     }
 
-    const startedAt = t - (stats.publishingForMs || 0);
-    if (saved.open && startedAt - saved.lastLiveAt > REJOIN_MS) finishStream();
+    const startedAt = t - publisher.forMs;
+    // Streaming to another relay application means streaming under another name
+    if (saved.open && (saved.app !== publisher.app || startedAt - saved.lastLiveAt > REJOIN_MS)) finishStream();
     if (!saved.open) { saved.open = true; attempts = 0; nextAttemptAt = 0; }
+    saved.app = publisher.app;
     saved.lastLiveAt = t;
     if (t - lastSave > SAVE_EVERY_MS) save();
 
@@ -316,9 +316,8 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
   }
 
   /** Changes only the fields it is given. */
-  function setInfo({ streamerName: name, title, category, guests }) {
+  function setInfo({ title, category, guests }) {
     const set = (field, value) => { saved[field] = value; saved.setAt[field] = now(); };
-    if (name !== undefined) set('streamerName', cleanText(name, NAME_MAX));
     if (title !== undefined) set('title', cleanText(title, TITLE_MAX));
     if (category !== undefined) set('category', cleanText(category, CATEGORY_MAX));
     if (guests !== undefined) set('guests', parseGuests(guests));
@@ -331,7 +330,7 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
       problems: config.problems,
       live,
       announced: saved.open && saved.done,
-      streamerName: streamerName(),
+      streamerName: names.active().entry.name,
       title: saved.title,
       category: saved.category,
       guests: saved.guests.join(', '),
@@ -374,16 +373,8 @@ function createDiscord(env, { getEvents = () => [], fetchImpl = fetch, now = Dat
     return true;
   }
 
-  const summary = !config.webhookUrl ? '⬜ disabled' : `✅ ${config.links.length} watch link(s)`;
+  const summary = !config.webhookUrl ? '⬜ disabled' : '✅ enabled';
   return { tick, status, setInfo, handleRoute, summary };
 }
 
-/** Whether something is streaming to the relay, and for how long, from nginx-rtmp's /stat page. */
-function parsePublisher(xml) {
-  // nginx-rtmp writes an empty <publishing/> tag in the stream and in the client that sends it
-  const live = /<publishing\s*\/?>/.test(xml);
-  const client = (xml.match(/<client>[\s\S]*?<\/client>/g) || []).find((block) => /<publishing\s*\/?>/.test(block));
-  return { live, publishingForMs: parseInt(client?.match(/<time>(\d+)<\/time>/)?.[1] || '0', 10) };
-}
-
-module.exports = { createDiscord, parsePublisher, configFromEnv, buildMessage };
+module.exports = { createDiscord, configFromEnv, buildMessage };

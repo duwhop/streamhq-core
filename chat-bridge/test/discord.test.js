@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createDiscord, parsePublisher, configFromEnv, buildMessage } = require('../discord');
+const { createDiscord, configFromEnv, buildMessage } = require('../discord');
+const { createStreamerNames } = require('../streamer-names');
 
 const WEBHOOK = 'https://discord.com/api/webhooks/123/secret-token';
 const MINUTE = 60_000;
@@ -35,31 +36,30 @@ function setup({ replies = [], events = [], twitch } = {}) {
     assert.ok(twitch, `unexpected request to ${new URL(url).hostname}`);
     return twitch(url, options);
   };
-  const start = () => createDiscord(env, { fetchImpl, now: () => clock, getEvents: () => events });
-  let discord = start();
+  let names;
+  let discord;
+  const start = () => {
+    names = createStreamerNames(env, { now: () => clock });
+    discord = createDiscord(env, names, { fetchImpl, now: () => clock, getEvents: () => events });
+  };
+  start();
   let startedAt = null;
   return {
     posts,
     get discord() { return discord; },
-    restart() { discord = start(); },
-    async run(live, ms) {
+    get names() { return names; },
+    restart: start,
+    async run(live, ms, app = 'live') {
       if (!live) startedAt = null;
       else startedAt ??= clock;
       for (const end = clock + ms; clock < end;) {
         clock += 10_000;
-        await discord.tick({ live, publishingForMs: live ? clock - startedAt : 0, checkedAt: clock });
+        names.tick(live ? [{ app, forMs: clock - startedAt }] : []);
+        await discord.tick({ checkedAt: clock });
       }
     },
   };
 }
-
-test('reads the relay page of a live and an idle stream', () => {
-  const client = (time, extra) => `<client><id>1</id><address>10.0.0.1</address><time>${time}</time>${extra}<active/></client>`;
-  const page = (inner) => `<rtmp><server><application><name>live</name><live>${inner}<nclients>2</nclients></live></application></server></rtmp>`;
-  const xml = page(`<stream><name>stream</name><time>99000</time>${client(5000, '')}${client(42000, '<publishing/>')}<publishing/><active/></stream>`);
-  assert.deepEqual(parsePublisher(xml), { live: true, publishingForMs: 42000 });
-  assert.deepEqual(parsePublisher(page('')), { live: false, publishingForMs: 0 });
-});
 
 test('announces a stream once, with the typed title and category', async () => {
   const s = setup();
@@ -75,23 +75,37 @@ test('announces a stream once, with the typed title and category', async () => {
   assert.deepEqual(body.allowed_mentions, { parse: [] });
 });
 
-test('uses the streamer name set in StreamHQ, and keeps it for later streams', async () => {
-  env.STREAMER_NAME = 'From Env';
+test('announces each name with its own channels, also when switching between them', async () => {
   const s = setup();
-  assert.equal(s.discord.status().streamerName, 'From Env');
-  s.discord.setInfo({ streamerName: 'Stage Name', title: 'First' });
-  await s.run(true, 5 * MINUTE);
-  s.restart();
-  await s.run(false, 15 * MINUTE);
-  await s.run(true, 5 * MINUTE);
-  assert.deepEqual(s.posts.map((p) => p.body.content), Array(2).fill('🔴 **Stage Name** is live!'));
-  s.discord.setInfo({ streamerName: '' });
-  assert.equal(s.discord.status().streamerName, 'From Env');
+  s.names.setList([
+    { name: 'First Name', relayName: 'one', twitch: 'first', youtube: '@first' },
+    { name: 'Second Name', relayName: 'two', twitch: 'second', kick: 'second' },
+  ]);
+  s.discord.setInfo({ title: 'Morning show', guests: 'Nova' });
+  await s.run(true, 5 * MINUTE, 'one');
+  await s.run(false, 10_000);
+  await s.run(true, 5 * MINUTE, 'two');
+  assert.equal(s.posts.length, 2);
+  const [first, second] = s.posts.map((p) => p.body);
+  assert.equal(first.content, '🔴 **First Name** ft **Nova** is live!');
+  assert.equal(first.embeds[0].fields[0].value, '[Twitch](https://www.twitch.tv/first) · [YouTube](https://www.youtube.com/@first/live)');
+  assert.equal(second.content, '🔴 **Second Name** is live!');
+  assert.equal(second.embeds[0].title, undefined);
+  assert.equal(second.embeds[0].fields[0].value, '[Twitch](https://www.twitch.tv/second) · [Kick](https://kick.com/second)');
+});
+
+test('uses the name picked by hand', async () => {
+  const s = setup();
+  s.names.setList([{ id: 'a', name: 'First' }, { id: 'b', name: 'Second' }]);
+  s.names.pick('b');
+  await s.run(true, MINUTE, 'first');
+  assert.equal(s.posts[0].body.content, '🔴 **Second** is live!');
 });
 
 test('adds the players typed for this stream, and leaves "ft" out without any', async () => {
   const s = setup();
-  s.discord.setInfo({ streamerName: 'Ket', guests: ' @ace_gamer, Nova,, Nova ' });
+  s.names.setList([{ name: 'Ket' }]);
+  s.discord.setInfo({ guests: ' @ace_gamer, Nova,, Nova ' });
   assert.equal(s.discord.status().guests, 'ace_gamer, Nova');
   await s.run(true, 5 * MINUTE);
   await s.run(false, MINUTE);
@@ -121,7 +135,8 @@ test('forgets the players when the bridge was down between two streams', async (
 test('typed names cannot ping anyone, even when pings are on', async () => {
   env.DISCORD_MENTION = 'here';
   const s = setup();
-  s.discord.setInfo({ streamerName: '@everyone', guests: '@everyone, x @here, <@&123>, <@456>' });
+  s.names.setList([{ name: '@everyone' }]);
+  s.discord.setInfo({ guests: '@everyone, x @here, <@&123>, <@456>' });
   await s.run(true, MINUTE);
   const { content } = s.posts[0].body;
   assert.equal(content.match(/@(?:everyone|here|&?\d)/g).join(), '@here', 'only the ping from the settings');
@@ -170,7 +185,7 @@ test('restarting the bridge mid-stream does not announce again', async () => {
 test('an unreachable relay is not treated as the end of the stream', async () => {
   const s = setup();
   await s.run(true, 5 * MINUTE);
-  const stale = { live: true, publishingForMs: 0, checkedAt: clock };
+  const stale = { checkedAt: clock };
   for (let i = 0; i < 90; i++) { clock += 10_000; await s.discord.tick(stale); }
   assert.equal(s.posts.length, 1);
   assert.equal(s.discord.status().announced, true);
@@ -259,7 +274,7 @@ test('checks the settings and never shows the webhook address', () => {
 });
 
 test('only pings who was asked for', () => {
-  const message = (mention) => buildMessage(configFromEnv({ ...env, DISCORD_MENTION: mention }), { title: '@everyone hi' });
+  const message = (mention) => buildMessage(configFromEnv({ ...env, DISCORD_MENTION: mention }), { streamer: { name: 'X', links: [] }, title: '@everyone hi' });
   assert.deepEqual(message('').allowed_mentions, { parse: [] });
   assert.deepEqual(message('42').allowed_mentions, { parse: [], roles: ['42'] });
   assert.match(message('42').content, /^<@&42> /);
